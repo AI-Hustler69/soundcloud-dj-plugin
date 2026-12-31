@@ -2,6 +2,10 @@
 
 Versions follow [semantic versioning](https://semver.org). Before 1.0, a minor version can change behaviour.
 
+## 0.7.0 (not released yet)
+
+- Every mix also writes the set for DJ software: `mix.rekordbox.xml` with beat grids and memory cues at the mix points, and `mix.playlist.m3u8`. Both point to the original files. Not yet tested in Rekordbox itself.
+
 ## 0.6.0 (2026-12-31)
 
 For people who try the plugin for the first time, and for sets that are not drum & bass.

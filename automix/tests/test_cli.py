@@ -164,7 +164,8 @@ def stubbed(monkeypatch):
     def render(tracks, **kw):
         placed = [PlacedTrack(t.title, i * 30.0, i * 30.0, 60, 174.0, 0.0, "8A", "metadata", "8A", t.license) for i, t in enumerate(tracks)]
         return MixResult(np.zeros((4410, 2), dtype=np.float32), 174.0, placed,
-                         [Transition(a.title, b.title, 30, 40, 50, 16, "same") for a, b in zip(placed, placed[1:])])
+                         [Transition(a.title, b.title, 30, 40, 50, 16, "same") for a, b in zip(placed, placed[1:])],
+                         sources=tracks, bpm_exact=174.0)
 
     monkeypatch.setattr(cli, "analyze", analyze)
     monkeypatch.setattr(cli, "render_mix", render)

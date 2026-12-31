@@ -66,6 +66,8 @@ class MixResult:
     warnings: list[str] = field(default_factory=list)
     samples: list = field(default_factory=list)  # PlacedSample
     master: MasterReport | None = None
+    sources: list[TrackInput] = field(default_factory=list)  # the original files, same order as ``tracks``
+    bpm_exact: float = 0.0  # ``bpm`` is rounded for display
 
     @property
     def duration(self) -> float:
@@ -363,4 +365,4 @@ def render_mix(tracks: list[TrackInput], bpm: float | None = None, transition_ba
         warnings.append(f"master: reached {report.lufs:.1f} LUFS, not {target_lufs:g}: louder would need more than "
                         f"{report.max_reduction_db:.0f} dB of limiting, which crushes the drums.")
     return MixResult(audio=mix, bpm=round(target, 2), tracks=placed, transitions=transitions,
-                     warnings=warnings, samples=placed_samples, master=report)
+                     warnings=warnings, samples=placed_samples, master=report, sources=tracks, bpm_exact=target)

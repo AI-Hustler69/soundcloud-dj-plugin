@@ -1,7 +1,7 @@
 {
   "name": "soundcloud-dj",
   "displayName": "SoundCloud DJ Crate",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Find SoundCloud tracks with artist-enabled free downloads, check their licenses, build DJ sets ordered by BPM and Camelot key, auto-mix your own files into a beat-matched set, and render an audio-reactive video of the mix. Metadata and links only: never downloads, rips streams or bypasses download gates.",
   "icon": "./.claude-plugin/icon.png",
   "author": {

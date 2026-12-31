@@ -1,6 +1,6 @@
 ---
 name: dj-automix
-description: Mix local audio files into one continuous, beat-matched DJ mix (time-stretch to one tempo, phrase-aligned transitions with a bass swap, optional samples such as loops, horns, vocals and risers placed on the grid, tracklist and cue sheet), or run a demo mix that needs no music and no API keys. Use when the user wants to auto-mix, beat-match or blend tracks they already have as files, turn a crate built with dj-crate into an actual mix, or try the plugin out. Works only on files the user provides; never downloads anything.
+description: Mix local audio files into one continuous, beat-matched DJ mix (time-stretch to one tempo, phrase-aligned transitions with a bass swap, optional samples such as loops, horns, vocals and risers placed on the grid, tracklist, cue sheet, Rekordbox XML and M3U8 playlist), or run a demo mix that needs no music and no API keys. Use when the user wants to auto-mix, beat-match or blend tracks they already have as files, turn a crate built with dj-crate into an actual mix, open the set in Rekordbox or other DJ software, or try the plugin out. Works only on files the user provides; never downloads anything.
 ---
 
 # DJ automix (prototype)
@@ -114,6 +114,7 @@ Write the output next to the user's files or in their project, not inside `${CLA
 Read the printed tracklist (also written to `mix.tracklist.txt`) and tell the user:
 
 - where `mix.mp3`, `mix.wav`, `mix.cue` and `mix.json` are;
+- that `mix.playlist.m3u8` and `mix.rekordbox.xml` (with beat grids and cue points) hold the same set of original tracks for DJ software. Add that the XML is not yet tested in Rekordbox, and that they should ask you for the steps and back up their library before importing it;
 - the tracklist with timestamps, each track's tempo change in %, and the key relation of every transition (`adjacent`, `relative`, `clash`, …). If a key is marked as uncertain, say so and name the alternative it gives;
 - the **measured beat alignment** per transition (median over 4-bar parts). Within about ±5 ms is tight. Larger values mean the beat grid of that track is unreliable, so suggest checking it. If the tracklist names an "irregular passage", only part of the blend is off (often an intro effect that is not on the beat): mention it so the user listens to that spot;
 - the `Master:` line: loudness, true peak and the deepest limiter gain reduction. If a warning says the target was not reached, the tracks have sharp transients that more limiting would crush; say so;
@@ -122,6 +123,10 @@ Read the printed tracklist (also written to `mix.tracklist.txt`) and tell the us
 - the license note. It covers samples too: sample packs have their own licenses.
 
 Then offer a video: the `dj-visuals` skill turns the mix (with its `mix.json`) into a YouTube video or a vertical reel of the best drop.
+
+## Set for DJ software
+
+If the user wants the set in Rekordbox, explain the import from the "Open the set in Rekordbox" section of `${CLAUDE_PLUGIN_ROOT}/automix/README.md`. Always say: back up the library first, because importing the XML can replace beat grids, cues, keys, titles and comments of tracks that are already there; check the grids before playing; the export has not been tested in Rekordbox itself. For other programs suggest `mix.playlist.m3u8`, which has the order but no cues.
 
 ## Limits to mention when relevant
 

@@ -7,12 +7,12 @@
     "url": "https://github.com/AI-Hustler69/soundcloud-dj-plugin",
     "source": "github"
   },
-  "version": "0.6.0",
+  "version": "0.7.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "soundcloud-dj-mcp",
-      "version": "0.6.0",
+      "version": "0.7.0",
       "transport": {
         "type": "stdio"
       },
