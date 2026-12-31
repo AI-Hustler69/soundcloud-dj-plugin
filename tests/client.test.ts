@@ -133,6 +133,10 @@ describe("SoundCloudClient", () => {
     await expect(client.getTrack("soundcloud:tracks:1")).rejects.toThrow(/empty response\. Try again/);
     await expect(client.getTrack("soundcloud:tracks:2")).rejects.toThrow(/Lost the connection to the SoundCloud API: terminated/);
     await expect(client.getTrack("soundcloud:tracks:3")).rejects.toThrow(/unexpected response/);
+    for (const body of ["", "null", "<html>"]) {
+      const oembed = new OEmbedClient({ fetch: async () => new Response(body) });
+      await expect(oembed.lookup("https://soundcloud.com/a/b")).rejects.toThrow(/empty or unreadable response\. Try again/);
+    }
   });
 
   it("finds the reason of a network failure behind nested causes", () => {

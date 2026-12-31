@@ -54,10 +54,12 @@ export class OEmbedClient {
     }
     const text = await readBody(res, "SoundCloud oEmbed");
     try {
-      return JSON.parse(text) as OEmbedResponse;
+      const data: unknown = JSON.parse(text);
+      if (data && typeof data === "object") return data as OEmbedResponse;
     } catch {
-      throw new SoundCloudError("SoundCloud oEmbed returned an empty or unreadable response. Try again.");
+      /* same message as for a value that is not an object */
     }
+    throw new SoundCloudError("SoundCloud oEmbed returned an empty or unreadable response. Try again.");
   }
 }
 
