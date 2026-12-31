@@ -338,11 +338,11 @@ def test_rendering_in_parts_leaves_no_seams(tmp_path):
     """The band split runs in 30 s parts; outside a blend the two bands must add up to the track itself."""
     t = _known(tmp_path, "Solo", 26)
     res = render_mix([t], target_lufs=None)
-    src, _ = sf.read(t.path, dtype="float32")
-    got = res.audio[: len(src), 0]
+    src, _ = sf.read(t.path)  # float64: a float32 dot product over a million samples is not exact on every CPU
+    got = res.audio[: len(src), 0].astype(np.float64)
     gain = float(np.dot(got, src) / np.dot(src, src))
     assert len(src) > 35 * SR
-    assert np.max(np.abs(got - gain * src)[SR:-SR]) < 1e-4
+    assert np.max(np.abs(got - gain * src)[SR:-SR]) < 1e-5
 
 
 # ---------------------------------------------------------------- output names and cue sheet
