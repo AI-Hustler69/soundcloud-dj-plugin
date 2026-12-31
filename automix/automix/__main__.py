@@ -18,7 +18,7 @@ from .keys import parse_camelot
 from .master import DEFAULT_TARGET_LUFS
 from .mixer import TrackInput, order_crate, render_mix
 from .report import output_paths, tracklist, write_outputs
-from .stretch import probe_audio
+from .stretch import expand_home, probe_audio
 
 
 def _load_crate(path: str) -> tuple[list[dict], list[dict]]:
@@ -30,7 +30,7 @@ def _load_crate(path: str) -> tuple[list[dict], list[dict]]:
              "kind": "auto|loop|oneshot", "bars": 8, "loop_bars": 2, "align": "start|end", "snap": true}
     Relative paths are resolved against the crate file's folder.
     """
-    crate = Path(path).expanduser()
+    crate = expand_home(path)
     try:
         data = json.loads(crate.read_text(encoding="utf-8-sig"))  # Windows editors may add a byte order mark
     except OSError as e:
@@ -49,7 +49,7 @@ def _load_crate(path: str) -> tuple[list[dict], list[dict]]:
         for n, it in enumerate(items, 1):
             if not isinstance(it, dict) or not isinstance(it.get("path"), str) or not it["path"].strip():
                 raise AutomixError(f'{what} {n} in the crate file needs a "path", like {{"path": "C:/Music/one.mp3"}}.')
-            p = Path(it["path"]).expanduser()
+            p = expand_home(it["path"])
             it["path"] = str(p if p.is_absolute() else crate.parent / p)
             it["title"] = str(it.get("title") or p.stem)
             _check_fields(f"{what} {n} ({it['title']})", it, what)
@@ -112,7 +112,7 @@ def _check_output(out: str, mp3: bool, inputs: list[str]) -> None:
     paths = list(output_paths(out, mp3).values())
     for src in inputs:
         for dst in paths:
-            if dst.exists() and dst.samefile(Path(src).expanduser()):
+            if dst.exists() and dst.samefile(expand_home(src)):
                 raise AutomixError(f"the output would overwrite your file {src}. Choose another name with -o.")
     try:
         paths[0].parent.mkdir(parents=True, exist_ok=True)

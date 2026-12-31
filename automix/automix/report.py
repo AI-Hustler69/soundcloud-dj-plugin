@@ -12,7 +12,7 @@ import soundfile as sf
 
 from .ffmpeg import AutomixError, ffmpeg_exe, run_ffmpeg
 from .mixer import MixResult
-from .stretch import SR
+from .stretch import SR, expand_home, ffmpeg_path
 
 LICENSE_NOTE = (
     "Only mix files you are allowed to use. 'Free download' usually means personal use only: "
@@ -86,7 +86,7 @@ def _mp3_true_peak(path: Path) -> float:
             yield np.frombuffer(raw, dtype=np.float32).reshape(-1, 2)
 
     # Read the decoded audio from a pipe: an hour of it would take 1.3 GB in memory.
-    with subprocess.Popen([ffmpeg_exe(), "-v", "quiet", "-nostdin", "-i", str(path), "-f", "f32le", "-ac", "2",
+    with subprocess.Popen([ffmpeg_exe(), "-v", "quiet", "-nostdin", "-i", ffmpeg_path(path), "-f", "f32le", "-ac", "2",
                            "-ar", str(SR), "-"], stdout=subprocess.PIPE) as p:
         tp = true_peak_blocks(blocks(p.stdout))
     if p.returncode != 0:
@@ -98,7 +98,7 @@ def _encode_mp3(wav: Path, mp3_path: Path) -> float:
     """Encode at 320 kbps; the encoder can overshoot a limited master by 1-2 dB, so measure the decoded
     file and, if needed, encode once more with that much less gain. Returns the MP3's true peak in dBTP."""
     def encode(*extra: str) -> None:
-        run_ffmpeg(["-y", "-i", str(wav), *extra, "-c:a", "libmp3lame", "-b:a", "320k", str(mp3_path)],
+        run_ffmpeg(["-y", "-i", ffmpeg_path(wav), *extra, "-c:a", "libmp3lame", "-b:a", "320k", ffmpeg_path(mp3_path)],
                    f"write {mp3_path}")
 
     encode()
@@ -111,7 +111,7 @@ def _encode_mp3(wav: Path, mp3_path: Path) -> float:
 
 def output_paths(out_base: str | Path, mp3: bool = True) -> dict[str, Path]:
     """The files a mix is written to. Only a typed .wav or .mp3 is cut off, so "My Mix vol. 2" keeps its name."""
-    base = Path(out_base).expanduser()
+    base = expand_home(out_base)
     name = base.stem if base.suffix.lower() in (".wav", ".mp3") else base.name
     if not name:
         raise AutomixError(f"-o needs a file name for the mix, for example: {base / 'mix'}")

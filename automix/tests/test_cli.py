@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -79,6 +80,25 @@ def test_crate_accepts_a_byte_order_mark_home_paths_and_nulls(wavs, monkeypatch)
     crate = _crate(wavs, [{"path": "~/one.wav", "title": None, "camelot": None, "bpm": 174, "license": None}], encoding="utf-8-sig")
     tracks, samples = cli._load_crate(crate)
     assert tracks == [{"path": str(wavs / "one.wav"), "title": "one", "bpm": 174}] and samples == []
+
+
+def test_a_name_that_starts_with_a_tilde_is_not_a_home_folder(wavs):
+    crate = _crate(wavs, [{"path": "~one.wav"}])
+    assert cli._load_crate(crate)[0][0]["path"] == str(wavs / "~one.wav")
+    assert cli.output_paths("~mix")["wav"].name == "~mix.wav"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows does not allow a colon in a file name")
+def test_a_colon_in_a_relative_name_is_not_a_network_protocol(wavs, monkeypatch):
+    from automix.report import _encode_mp3
+    from automix.stretch import load_stereo, probe_audio
+
+    monkeypatch.chdir(wavs)
+    (wavs / "one.wav").rename("Artist: One.wav")
+    probe_audio("Artist: One.wav")
+    assert len(load_stereo("Artist: One.wav")) == 4410
+    _encode_mp3(Path("Artist: One.wav"), Path("Set: One.mp3"))
+    assert (wavs / "Set: One.mp3").stat().st_size > 0
 
 
 # ---------------------------------------------------------------- mistakes in the options

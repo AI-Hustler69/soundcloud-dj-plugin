@@ -12,9 +12,20 @@ from .ffmpeg import AutomixError, run_ffmpeg
 SR = 44100
 
 
+def expand_home(path: str | Path) -> Path:
+    """"~/x" becomes a path in the home folder; a file whose name merely starts with "~" stays as it is."""
+    p = Path(path)
+    return p.expanduser() if p.parts[:1] == ("~",) else p
+
+
+def ffmpeg_path(path: str | Path) -> str:
+    """Absolute, because ffmpeg takes the start of a relative "Artist: Title.mp3" for a network protocol."""
+    return str(Path(path).absolute())
+
+
 def probe_audio(path: str | Path) -> None:
     """Raise an AutomixError if ffmpeg cannot decode the start of this file (quick: one second of it)."""
-    run_ffmpeg(["-t", "1", "-i", str(path), "-map", "0:a:0", "-f", "null", "-"], f"read audio from {path}")
+    run_ffmpeg(["-t", "1", "-i", ffmpeg_path(path), "-map", "0:a:0", "-f", "null", "-"], f"read audio from {path}")
 
 
 def load_stereo(path: str | Path) -> np.ndarray:
@@ -25,7 +36,7 @@ def load_stereo(path: str | Path) -> np.ndarray:
     """
     with tempfile.TemporaryDirectory() as tmp:
         wav = Path(tmp) / "in.wav"
-        run_ffmpeg(["-y", "-i", str(path), "-vn", "-ar", str(SR), "-c:a", "pcm_f32le", str(wav)],
+        run_ffmpeg(["-y", "-i", ffmpeg_path(path), "-vn", "-ar", str(SR), "-c:a", "pcm_f32le", str(wav)],
                    f"read audio from {path}")
         data, _ = sf.read(wav, dtype="float32", always_2d=True)
     if len(data) == 0:
