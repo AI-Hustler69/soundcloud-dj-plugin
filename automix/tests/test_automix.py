@@ -3,13 +3,16 @@ from __future__ import annotations
 
 import json
 import warnings
+from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
 import soundfile as sf
 
-from automix.analysis import analyze, fold_tempo
-from automix.keys import compatibility, estimate_key, MINOR_PROFILE
+from automix.analysis import TrackAnalysis, analyze, fold_tempo
+from automix.ffmpeg import AutomixError
+from automix.keys import compatibility
 from automix.mixer import TrackInput, order_crate, render_mix
 from automix.report import cue_sheet, tracklist, ts, write_outputs
 from automix.stretch import SR
@@ -36,14 +39,6 @@ def test_camelot_compatibility_rules():
     assert compatibility("8A", "3B") == "clash"
     assert compatibility("", "8A") == "unknown"
     assert compatibility("13A", "8A") == "unknown"
-
-
-def test_estimate_key_from_profile():
-    # A pure A-minor profile must come back as A minor / 8A.
-    name, code, conf = estimate_key(np.roll(MINOR_PROFILE, 9))
-    assert (name, code) == ("A minor", "8A")
-    assert conf > 0.5
-    assert estimate_key(np.zeros(12))[1] == ""
 
 
 def test_fold_tempo_into_dnb_range():
@@ -171,7 +166,7 @@ def test_bass_swap_avoids_double_bass(mix):
 def test_too_short_track_is_rejected(tmp_path):
     p = _write(tmp_path, "short", SynthSpec(174, "A", True, bars=16, seed=9))
     t = TrackInput(path=p, title="short", analysis=analyze(p))
-    with pytest.raises(ValueError, match="too short"):
+    with pytest.raises(AutomixError, match="too short"):
         render_mix([t, t], transition_bars=16)
 
 
@@ -190,11 +185,11 @@ def test_auto_order_by_bpm_and_key(crate):
 def test_outputs_and_license_note(mix, tmp_path):
     files = write_outputs(mix, tmp_path / "mix", mp3=True)
     for key in ("wav", "mp3", "tracklist", "cue", "json"):
-        assert (tmp_path / files[key].split("/")[-1]).exists()
+        assert Path(files[key]).exists()
     text = tracklist(mix)
     assert "license: cc-by" in text
     assert "personal use only" in text
-    data = json.loads((tmp_path / "mix.json").read_text())
+    data = json.loads((tmp_path / "mix.json").read_text(encoding="utf-8"))
     assert data["bpm"] == pytest.approx(174.0)
     cue = cue_sheet(mix, "mix.mp3")
     assert cue.count("TRACK ") == 3 and 'FILE "mix.mp3" MP3' in cue
@@ -266,7 +261,7 @@ def test_short_middle_track_cannot_overlap_three_tracks(crate):
             return out[: int(22 * 240 / 174 * mx.SR)] if len(calls) == 2 else out
 
         mx.time_stretch = cut_second
-        with pytest.raises(ValueError, match="blend in"):
+        with pytest.raises(AutomixError, match="blend in"):
             render_mix(tracks, transition_bars=16, clash_bars=8, target_lufs=None)
     finally:
         mx.time_stretch = real_stretch
@@ -279,3 +274,89 @@ def test_short_clash_blends_are_still_measured(crate):
     tr = res.transitions[0]
     assert tr.bars == 2 and tr.chunk_bars == 2
     assert tr.measured_offset_ms is not None and abs(tr.measured_offset_ms) < 5
+
+
+# ---------------------------------------------------------------- mixer rules, with hand-made analyses (fast)
+
+def _known(tmp_path, title, bars, lead_in=0.0, bpm=174.0, audio=None, **fields):
+    """A short synthetic track whose analysis is written down instead of measured."""
+    if audio is None:
+        audio = synth_track(SynthSpec(bpm, "A", True, bars=bars, lead_in=lead_in, seed=len(title)))
+    p = tmp_path / f"{title}.wav"
+    sf.write(p, audio, SR)
+    a = TrackAnalysis(path=str(p), duration=len(audio) / SR, bpm=bpm, first_downbeat=lead_in, beat_period=60 / bpm,
+                      key="A minor", camelot="8A", key_confidence=0.9, bars=bars)
+    return TrackInput(path=str(p), title=title, analysis=replace(a, **fields))
+
+
+def test_a_last_track_shorter_than_the_blend_is_rejected(tmp_path):
+    tracks = [_known(tmp_path, "Long", 18), _known(tmp_path, "Outro", 5)]
+    with pytest.raises(AutomixError, match=r"Outro \(5 bars\) is too short for the 8-bar blend into it"):
+        render_mix(tracks, transition_bars=8)
+
+
+def test_a_track_that_is_much_too_short_is_found_before_any_audio_work(tmp_path, monkeypatch):
+    tracks = [_known(tmp_path, "Long", 18), _known(tmp_path, "Outro", 5)]
+    monkeypatch.setattr("automix.mixer.load_stereo", lambda p: pytest.fail("audio was read"))
+    with pytest.raises(AutomixError, match="too short"):
+        render_mix(tracks, transition_bars=8)
+
+
+def test_an_intro_longer_than_the_previous_track_is_cut(tmp_path):
+    """Used to stop with 'negative placement'."""
+    late = _known(tmp_path, "Late", 10, lead_in=20.0)
+    res = render_mix([_known(tmp_path, "Opener", 12), late], transition_bars=4, target_lufs=None)
+    bar = 240 / 174
+    assert res.tracks[1].start == pytest.approx(0, abs=1 / SR)
+    assert res.tracks[1].first_downbeat == pytest.approx(8 * bar, abs=0.003)
+    assert abs(res.transitions[0].measured_offset_ms) <= 3
+    assert not any("shifted" in w for w in res.warnings)
+
+
+def test_a_track_without_a_beat_does_not_set_the_tempo(tmp_path):
+    t = np.arange(30 * SR) / SR
+    pad = _known(tmp_path, "Pad", 20, bpm=160.0, audio=0.3 * np.sin(2 * np.pi * 220 * t))
+    res = render_mix([_known(tmp_path, "Drums", 12), pad], transition_bars=4, target_lufs=None)
+    assert res.bpm == 174.0
+    assert [w for w in res.warnings if w.startswith("Pad: without a clear beat")]
+    assert not [w for w in res.warnings if w.startswith("Drums")]
+
+
+def test_analysis_warnings_and_uncertain_keys_reach_the_tracklist(tmp_path):
+    a = _known(tmp_path, "Guess", 12, key_confidence=0.3, key_alternative="8B", warnings=["the tempo may be wrong."])
+    b = _known(tmp_path, "Known", 8, key_confidence=0.3, key_alternative="8B")
+    b.camelot = "9A"  # metadata: certain, whatever the estimate says
+    res = render_mix([a, b], bpm=174.0, transition_bars=4, target_lufs=None)
+    text = tracklist(res)
+    assert "Guess  [8A uncertain, maybe 8B; 174.0 BPM" in text
+    assert "Known  [9A; 174.0 BPM" in text
+    assert "Guess: the tempo may be wrong." in text
+    assert (res.tracks[0].camelot_uncertain, res.tracks[1].camelot_uncertain) == (True, False)
+
+
+def test_rendering_in_parts_leaves_no_seams(tmp_path):
+    """The band split runs in 30 s parts; outside a blend the two bands must add up to the track itself."""
+    t = _known(tmp_path, "Solo", 26)
+    res = render_mix([t], target_lufs=None)
+    src, _ = sf.read(t.path)  # float64: a float32 dot product over a million samples is not exact on every CPU
+    got = res.audio[: len(src), 0].astype(np.float64)
+    gain = float(np.dot(got, src) / np.dot(src, src))
+    assert len(src) > 35 * SR
+    assert np.max(np.abs(got - gain * src)[SR:-SR]) < 1e-5
+
+
+# ---------------------------------------------------------------- output names and cue sheet
+
+def test_output_names_keep_their_dots(tmp_path):
+    from automix.report import output_paths
+    assert output_paths(tmp_path / "My Mix vol. 2")["wav"].name == "My Mix vol. 2.wav"
+    assert output_paths(tmp_path / "set 2026.12.31")["tracklist"].name == "set 2026.12.31.tracklist.txt"
+    assert output_paths(tmp_path / "mix.MP3")["mp3"].name == "mix.mp3"  # only a real audio ending is cut off
+    assert "mp3" not in output_paths(tmp_path / "mix", mp3=False)
+
+
+def test_cue_sheet_names_the_file_type_and_has_no_inner_quotes(mix):
+    odd = replace(mix, tracks=[replace(mix.tracks[0], title='A "q" B')])
+    cue = cue_sheet(odd, "mix.wav")
+    assert cue.startswith('FILE "mix.wav" WAVE\n')
+    assert "TITLE \"A 'q' B\"" in cue

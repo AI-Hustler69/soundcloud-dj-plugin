@@ -1,5 +1,7 @@
+# Ranges, not single pins: they resolve to ready-made wheels on Python 3.11 to 3.14 (Windows x64,
+# Linux, Apple Silicon) and on Intel Macs with Python 3.11 to 3.13. CI tests the oldest and a new Python.
 librosa==0.11.0
-numpy==2.5.4
-pytest==9.2.0
-scipy==1.18.1
+numpy>=2.3,<2.6
+scipy>=1.17,<1.19
 soundfile==0.14.0
+pillow>=12,<14

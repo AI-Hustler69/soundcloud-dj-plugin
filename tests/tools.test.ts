@@ -132,6 +132,56 @@ describe("search_tracks", () => {
     expect(url.searchParams.has("q")).toBe(false);
   });
 
+  it("explains each license and link kind once in a legend instead of on every row", async () => {
+    const { mock, ctx } = apiCtx();
+    mock.on(
+      "GET",
+      `${API}/tracks?`,
+      json({
+        collection: [
+          track({ id: 1, downloadable: true, license: "cc-by-sa", bpm: null }),
+          track({ id: 2, downloadable: true, license: "cc-by-sa", purchase_url: "https://a.bandcamp.com/x", purchase_title: "Buy" }),
+          track({ id: 3, license: "cc-by-nd" }), // filtered out: not in the legend
+        ],
+      }),
+    );
+    const r = await searchTracks(ctx, { query: "x" });
+    expect(r.results[0]).toEqual({
+      id: "1",
+      title: "Track 1",
+      artist: "artist",
+      bpm: null,
+      camelot: null,
+      duration: "6:00",
+      license: "cc-by-sa",
+      downloadable: true,
+      free_download: "soundcloud_download",
+      access: "playable",
+      permalink_url: "https://soundcloud.com/artist/track-1",
+    });
+    expect(r.results[1]?.purchase).toEqual({ url: "https://a.bandcamp.com/x", kind: "store", gated: false });
+    expect(Object.keys(r.license_legend)).toEqual(["cc-by-sa"]);
+    expect(r.license_legend["cc-by-sa"]).toMatchObject({ public_mix: "likely_ok_with_attribution", note: expect.stringMatching(/same licence/) });
+    expect(Object.keys(r.purchase_legend ?? {})).toEqual(["store"]);
+  });
+
+  it("keeps the tracks already found when a later page fails", async () => {
+    const { mock, ctx } = apiCtx();
+    mock.on("GET", `${API}/tracks?cursor=2`, json({}, 429, { "retry-after": "31" }));
+    mock.on("GET", `${API}/tracks?`, json({ collection: [track({ id: 1, downloadable: true })], next_href: `${API}/tracks?cursor=2` }));
+    const r = await searchTracks(ctx, { query: "x" });
+    expect(r.results.map((t) => t.id)).toEqual(["1"]);
+    expect(r.more_available).toBe(true);
+    expect(r.notes.join(" ")).toMatch(/Incomplete.*after 1 page.*retry after ~31s/);
+  });
+
+  it("reports the error when a later page fails and nothing was found yet", async () => {
+    const { mock, ctx } = apiCtx();
+    mock.on("GET", `${API}/tracks?cursor=2`, json({}, 429, { "retry-after": "31" }));
+    mock.on("GET", `${API}/tracks?`, json({ collection: [track()], next_href: `${API}/tracks?cursor=2` }));
+    await expect(searchTracks(ctx, { query: "x" })).rejects.toThrow(/retry after ~31s/);
+  });
+
   it("validates input", async () => {
     const { ctx } = apiCtx();
     await expect(searchTracks(ctx, {})).rejects.toBeInstanceOf(InputError);
@@ -140,7 +190,11 @@ describe("search_tracks", () => {
 
   it("is unavailable in oEmbed mode with a helpful message", async () => {
     const { mock, ctx } = oembedCtx();
-    await expect(searchTracks(ctx, { query: "x" })).rejects.toThrow(/SOUNDCLOUD_CLIENT_ID.*Artist Pro/s);
+    const message = await searchTracks(ctx, { query: "x" }).catch((e: Error) => e.message);
+    // What still works without keys, and how to add them.
+    for (const part of [/track link/, /dj-automix demo/, /files you already have/, /dj-visuals/, /soundcloud\.com\/you\/apps/, /Artist Pro/, /SOUNDCLOUD_CLIENT_SECRET/, /restart/]) {
+      expect(message).toMatch(part);
+    }
     expect(mock.calls).toHaveLength(0);
   });
 });
@@ -218,6 +272,7 @@ describe("get_playlist", () => {
       blocked: 0,
       unavailable: 0,
       truncated: false,
+      incomplete: false,
     });
     // Blocked tracks are requested too, so positions match the real playlist order.
     expect(new URL(mock.callsTo(`${API}/playlists/soundcloud%3Aplaylists%3A9/tracks`)[0]!.url).searchParams.get("access")).toBe(
@@ -245,6 +300,28 @@ describe("get_playlist", () => {
     expect(r.summary.truncated).toBe(true);
     expect(mock.calls.some((c) => c.url.includes("cursor=2"))).toBe(false);
     expect(new URL(mock.callsTo(`${API}/playlists/soundcloud%3Aplaylists%3A9/tracks`)[0]!.url).searchParams.get("limit")).toBe("2");
+  });
+
+  it("continues a long playlist with offset", async () => {
+    const { mock, ctx } = apiCtx();
+    mock.on("GET", `${API}/playlists/soundcloud%3Aplaylists%3A9?`, json({ kind: "playlist", track_count: 6 }));
+    mock.on("GET", `${API}/playlists/soundcloud%3Aplaylists%3A9/tracks?`, json({ collection: [1, 2, 3, 4, 5].map((id) => track({ id })), next_href: null }));
+    const first = await getPlaylist(ctx, { playlist: "9", max_tracks: 3 });
+    expect(first.notes.join(" ")).toMatch(/offset=3/);
+    const rest = await getPlaylist(ctx, { playlist: "9", max_tracks: 3, offset: 3 });
+    expect(rest.tracks.map((t) => [t.position, t.id])).toEqual([[4, "4"], [5, "5"]]);
+    expect(rest.summary).toMatchObject({ tracks_checked: 2, unavailable: 1, truncated: false });
+  });
+
+  it("keeps loaded tracks when a later page fails, without calling the rest unavailable", async () => {
+    const { mock, ctx } = apiCtx();
+    mock.on("GET", `${API}/playlists/soundcloud%3Aplaylists%3A9?`, json({ kind: "playlist", track_count: 30 }));
+    mock.on("GET", `${API}/playlists/soundcloud%3Aplaylists%3A9/tracks?`, json({ collection: [track({ id: 1 }), track({ id: 2 })], next_href: `${API}/playlists/soundcloud:playlists:9/tracks?cursor=2` }));
+    mock.on("GET", `${API}/playlists/soundcloud:playlists:9/tracks?cursor=2`, json({}, 429, { "retry-after": "600" }));
+    const r = await getPlaylist(ctx, { playlist: "9" });
+    expect(r.tracks).toHaveLength(2);
+    expect(r.summary).toMatchObject({ tracks_checked: 2, unavailable: null, truncated: false, incomplete: true });
+    expect(r.notes.join(" ")).toMatch(/Incomplete.*offset=2.*retry after ~600s/);
   });
 
   it("is not truncated when the last page is reached exactly at max_tracks", async () => {

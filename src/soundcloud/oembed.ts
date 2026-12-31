@@ -5,7 +5,15 @@
  * downloadable flag, search or playlist contents.
  */
 import { USER_AGENT } from "../config.js";
-import { NotFoundError, SoundCloudError, truncate, describeNetworkError } from "./errors.js";
+import {
+  describeNetworkError,
+  errorDetail,
+  NotFoundError,
+  readBody,
+  REQUEST_TIMEOUT_MS,
+  SERVER_TROUBLE_HINT,
+  SoundCloudError,
+} from "./errors.js";
 import type { FetchLike, OEmbedResponse } from "./types.js";
 import { API_HOST, type ResourceType } from "./urls.js";
 
@@ -29,25 +37,29 @@ export class OEmbedClient {
       res = await this.fetchFn(url.toString(), {
         method: "GET",
         headers: { Accept: "application/json", "User-Agent": USER_AGENT },
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
     } catch (err) {
       throw new SoundCloudError(`Could not reach SoundCloud oEmbed: ${describeNetworkError(err)}`);
     }
     if (res.status === 404) throw new NotFoundError("SoundCloud oEmbed found nothing at that URL (private or deleted?).");
     if (!res.ok) {
-      let text = "";
-      try {
-        text = await res.text();
-      } catch {
-        /* ignore */
-      }
-      throw new SoundCloudError(`SoundCloud oEmbed error (HTTP ${res.status}): ${truncate(text)}`, res.status);
+      const hint =
+        res.status >= 500
+          ? SERVER_TROUBLE_HINT
+          : res.status === 401 || res.status === 403
+            ? "The link may be private or restricted. Open it in a browser to check."
+            : "Check the link, or try again later.";
+      throw new SoundCloudError(`SoundCloud oEmbed error (HTTP ${res.status})${await errorDetail(res)}. ${hint}`, res.status);
     }
+    const text = await readBody(res, "SoundCloud oEmbed");
     try {
-      return (await res.json()) as OEmbedResponse;
+      const data: unknown = JSON.parse(text);
+      if (data && typeof data === "object") return data as OEmbedResponse;
     } catch {
-      throw new SoundCloudError("SoundCloud oEmbed returned invalid JSON.");
+      /* same message as for a value that is not an object */
     }
+    throw new SoundCloudError("SoundCloud oEmbed returned an empty or unreadable response. Try again.");
   }
 }
 

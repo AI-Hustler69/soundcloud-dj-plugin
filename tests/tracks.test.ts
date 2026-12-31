@@ -108,6 +108,38 @@ describe("classifyPurchaseLink", () => {
   });
 });
 
+describe("free-download labels", () => {
+  const offer = (purchase_url: string, purchase_title: string) => summarizeTrack(track({ purchase_url, purchase_title })).free_download;
+
+  it.each([
+    ["https://www.beatport.com/track/x/1", "Download on Beatport"],
+    ["https://artist.bandcamp.com/track/x", "Buy / Download"],
+    ["https://lnk.to/x", "Download / Stream"],
+    ["https://ffm.to/x", "Stream / Download"],
+    ["https://www.beatport.com/track/x/1", "Not free"],
+    ["https://hypeddit.com/x", "Buy or download"],
+    ["https://lnk.to/x", "Not a free download"],
+    ["https://hypeddit.com/x", "No free download"],
+    ["https://lnk.to/x", "Isn’t available for free"],
+    ["https://lnk.to/x", "Stream for free"],
+    ["https://lnk.to/x", "Listen free on Spotify"],
+  ])("does not call a paid link free: %s %s", (url, title) => {
+    expect(offer(url, title)).toBe("none");
+  });
+
+  it.each([
+    ["https://artist.bandcamp.com/track/x", "Free DL", "external_link"],
+    ["https://artist.bandcamp.com/track/x", "Buy / Free Download", "external_link"],
+    ["https://lnk.to/x", "Stream / Free DL", "external_link"],
+    ["https://lnk.to/x", "Not on Spotify - Free Download", "external_link"],
+    ["https://www.dropbox.com/s/x", "Download", "external_link"],
+    ["https://hypeddit.com/x", "Download", "gated_external_link"],
+    ["https://ffm.to/x", "Free download", "gated_external_link"],
+  ])("keeps real offers: %s %s", (url, title, expected) => {
+    expect(offer(url, title)).toBe(expected);
+  });
+});
+
 describe("formatDuration", () => {
   it("formats m:ss and h:mm:ss", () => {
     expect(formatDuration(0)).toBe("0:00");

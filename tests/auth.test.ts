@@ -72,6 +72,18 @@ describe("ClientCredentialsAuth", () => {
     ]);
   });
 
+  it("does not try a second grant when the refresh got no answer at all", async () => {
+    const { mock, auth } = setup();
+    mock.on("POST", TOKEN_URL, tokenResponse("first"), 1);
+    mock.on("POST", TOKEN_URL, () => {
+      throw new DOMException("timeout", "TimeoutError");
+    });
+    await auth.getToken();
+    auth.invalidate();
+    await expect(auth.getToken()).rejects.toThrow(/no answer within 20 seconds/);
+    expect(mock.calls).toHaveLength(2);
+  });
+
   it("collapses concurrent callers onto a single token request", async () => {
     const { mock, auth } = setup();
     mock.on("POST", TOKEN_URL, tokenResponse("shared"));

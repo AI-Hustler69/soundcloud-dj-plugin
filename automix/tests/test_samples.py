@@ -10,7 +10,8 @@ import pytest
 import soundfile as sf
 
 from automix.__main__ import _load_crate
-from automix.samples import SampleInput, classify, parse_time, render_samples, snap_to_downbeat
+from automix.ffmpeg import AutomixError
+from automix.samples import SampleInput, classify, parse_time, render_samples, snap_to_downbeat, check_anchor
 from automix.stretch import SR
 from automix.synth import synth_loop, synth_oneshot
 
@@ -122,7 +123,7 @@ def test_gain_and_buffer_growth(tmp_path):
 @pytest.mark.parametrize("at", [{"track": 5}, {"transition": 3}, {"track": "Nope"}, {"bar": 4}])
 def test_bad_anchors_raise(tmp_path, at):
     p = _wav(tmp_path, "x", synth_oneshot(0.2))
-    with pytest.raises(ValueError):
+    with pytest.raises(AutomixError):
         _render([SampleInput(path=p, title="X", at=at)])
 
 
@@ -130,7 +131,7 @@ def test_bad_anchors_raise(tmp_path, at):
 
 def test_crate_object_with_samples(tmp_path):
     (tmp_path / "crate.json").write_text(json.dumps({
-        "tracks": [{"path": "a.wav", "title": "A"}],
+        "tracks": [{"path": "a.wav", "title": "A"}, {"path": "b.wav"}],
         "samples": [{"path": "horn.wav", "at": {"transition": 1}}],
     }))
     tracks, samples = _load_crate(str(tmp_path / "crate.json"))
@@ -139,5 +140,55 @@ def test_crate_object_with_samples(tmp_path):
     (tmp_path / "old.json").write_text(json.dumps([{"path": "a.wav"}]))
     assert _load_crate(str(tmp_path / "old.json"))[1] == []
     (tmp_path / "bad.json").write_text(json.dumps({"tracks": [{"path": "a.wav"}], "samples": [{"path": "h.wav"}]}))
-    with pytest.raises(SystemExit):
+    with pytest.raises(AutomixError, match="position"):
         _load_crate(str(tmp_path / "bad.json"))
+
+
+# ---------------------------------------------------------------- mistakes
+
+@pytest.mark.parametrize("at,say", [
+    (None, "position"), ({"track": 0}, "mix has 2"), ({"track": 3}, "mix has 2"), ({"track": "Tow"}, "titles are: One, Two"),
+    ({"transition": 2}, "mix has 1"), ({"transition": 1, "bar": "x"}, "'bar' must be a number"),
+    ({"time": "five"}, "minutes:seconds"), ({"time": "-1:00"}, "minutes:seconds"), ({"time": None}, "minutes:seconds"),
+])
+def test_anchor_mistakes_are_found_without_audio(at, say):
+    with pytest.raises(AutomixError, match=say):
+        check_anchor(at, ["One", "Two"], "sample 1 (Horn)")
+
+
+@pytest.mark.parametrize("at", [{"track": 2, "bar": 1.5}, {"track": "One"}, {"transition": 1, "bar": -4}, {"time": 12}, {"time": "1:02"}])
+def test_good_anchors_pass(at):
+    check_anchor(at, ["One", "Two"], "sample 1 (Horn)")
+
+
+@pytest.mark.parametrize("at,align,say", [
+    ({"time": "10:00"}, "start", "after the end of the mix \\(1:00\\)"),
+    ({"track": 1, "bar": 400}, "start", "after the end of the mix"),
+    ({"track": 1, "bar": -8}, "start", "before the mix starts"),
+])
+def test_a_sample_outside_the_mix_is_left_out_with_a_warning(tmp_path, at, align, say):
+    """Used to append minutes of silence, or to list a sample nobody can hear."""
+    p = _wav(tmp_path, "horn", synth_oneshot(0.5))
+    warned: list[str] = []
+    mix, placed = render_samples(np.zeros((60 * SR, 2), dtype=np.float32), [SampleInput(path=p, title="Horn", at=at, align=align)],
+                                 BPM, TRACKS, TRANSITIONS, warned)
+    assert len(mix) == 60 * SR and not mix.any() and placed == []
+    assert len(warned) == 1
+    import re
+    assert re.search(say, warned[0]) and "left out" in warned[0]
+
+
+def test_a_one_bar_loop_at_drum_and_bass_tempo(tmp_path):
+    one_bar = synth_loop(BPM, 1)  # 1.38 s: short enough to be a hit, so "bars" decides
+    assert classify(one_bar[:, None], BPM)[0] == "oneshot"
+    p = _wav(tmp_path, "perc", one_bar)
+    _, placed = _render([SampleInput(path=p, title="Perc", at={"track": 1}, bars=8)])
+    assert placed[0].kind == "loop" and placed[0].end - placed[0].start == pytest.approx(8 * BAR, abs=0.01)
+
+
+def test_bars_for_a_sample_that_is_no_loop_gives_a_warning(tmp_path):
+    p = _wav(tmp_path, "hit", synth_oneshot(0.8))
+    warnings = []
+    _, placed = render_samples(np.zeros((int(30 * SR), 2)), [SampleInput(path=p, title="Hit", at={"track": 1}, bars=8)],
+                               BPM, TRACKS, TRANSITIONS, warnings)
+    assert placed[0].kind == "oneshot" and "played once" in warnings[0]

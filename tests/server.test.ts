@@ -39,7 +39,39 @@ describe("MCP server", () => {
     expect(res.isError).toBeFalsy();
     const data = JSON.parse(text(res));
     expect(data.results[0]).toMatchObject({ id: "1", bpm: 128, camelot: "8A", downloadable: true });
-    expect(res.structuredContent).toMatchObject({ mode: "api" });
+    // No tool declares an outputSchema, so the same data is not sent a second time.
+    expect(res.structuredContent).toBeUndefined();
+  });
+
+  it("keeps a default get_playlist and the largest search within an MCP client's output limit", async () => {
+    // Long but realistic values; every track has a buy link.
+    const tracks = Array.from({ length: 200 }, (_, i) =>
+      track({
+        id: 1_900_000_000 + i,
+        title: `Some Artist & Another Artist - A Fairly Long Track Title ${i} (Friend Remix)`,
+        downloadable: true,
+        bpm: 174,
+        key_signature: "Am",
+        tag_list: '"drum and bass" neurofunk "free download" jungle',
+        permalink_url: `https://soundcloud.com/some-artist-name/a-fairly-long-track-title-${i}-friend-remix-free-download`,
+        purchase_url: `https://some-artist-name.bandcamp.com/track/a-fairly-long-track-title-${i}`,
+        purchase_title: "Buy",
+      }),
+    );
+    const mock = new MockFetch();
+    mock.on("POST", TOKEN_URL, tokenResponse());
+    mock.on("GET", `${API}/tracks?`, json({ collection: tracks }));
+    mock.on("GET", `${API}/playlists/soundcloud%3Aplaylists%3A9?`, json({ kind: "playlist", track_count: 200 }));
+    mock.on("GET", `${API}/playlists/soundcloud%3Aplaylists%3A9/tracks?`, json({ collection: tracks }));
+    const client = await connect({ SOUNDCLOUD_CLIENT_ID: "id", SOUNDCLOUD_CLIENT_SECRET: "secret" }, mock);
+    const size = async (name: string, args: Record<string, unknown>) => JSON.stringify(await client.callTool({ name, arguments: args })).length;
+    const sizes = {
+      playlist: await size("get_playlist", { playlist: "9" }),
+      search50: await size("search_tracks", { query: "x", limit: 50 }),
+    };
+    // 25,000 tokens at a cautious 3 characters per token.
+    expect(sizes.playlist).toBeLessThan(75_000);
+    expect(sizes.search50).toBeLessThan(40_000);
   });
 
   it("returns tool errors (not protocol errors) for bad input and limited mode", async () => {

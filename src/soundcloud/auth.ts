@@ -9,7 +9,15 @@
  *   renewed with the single-use refresh token when possible.
  */
 import { USER_AGENT } from "../config.js";
-import { AuthError, RateLimitError, truncate, describeNetworkError } from "./errors.js";
+import {
+  AuthError,
+  describeNetworkError,
+  errorDetail,
+  RateLimitError,
+  readBody,
+  REQUEST_TIMEOUT_MS,
+  SERVER_TROUBLE_HINT,
+} from "./errors.js";
 import type { FetchLike, SCTokenResponse } from "./types.js";
 
 export const TOKEN_URL = "https://secure.soundcloud.com/oauth/token";
@@ -82,6 +90,8 @@ export class ClientCredentialsAuth implements TokenSource {
         return await this.request({ grant_type: "refresh_token", refresh_token: refreshToken });
       } catch (err) {
         if (err instanceof RateLimitError) throw err;
+        // No HTTP answer at all: a new grant would only fail (or time out) the same way.
+        if (!(err instanceof AuthError) || err.status === undefined) throw err;
         // Refresh tokens are single-use and may have been revoked; fall back.
         this.cached = undefined;
       }
@@ -102,6 +112,7 @@ export class ClientCredentialsAuth implements TokenSource {
           "User-Agent": USER_AGENT,
         },
         body: new URLSearchParams(params).toString(),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
     } catch (err) {
       throw new AuthError(`Could not reach the SoundCloud token endpoint: ${describeNetworkError(err)}`);
@@ -114,17 +125,19 @@ export class ClientCredentialsAuth implements TokenSource {
       );
     }
     if (!res.ok) {
-      const body = truncate(await safeText(res));
       const hint =
-        res.status === 401 || res.status === 400
-          ? " Check SOUNDCLOUD_CLIENT_ID / SOUNDCLOUD_CLIENT_SECRET. Newly self-registered apps can also be inactive until SoundCloud reviews them."
-          : "";
-      throw new AuthError(`SoundCloud token request failed (HTTP ${res.status}): ${body}.${hint}`, res.status);
+        res.status === 401 || res.status === 400 || res.status === 403
+          ? " Check SOUNDCLOUD_CLIENT_ID / SOUNDCLOUD_CLIENT_SECRET. Newly self-registered apps can also be inactive until SoundCloud reviews them: see https://soundcloud.com/you/apps."
+          : res.status >= 500
+            ? ` ${SERVER_TROUBLE_HINT}`
+            : "";
+      throw new AuthError(`SoundCloud token request failed (HTTP ${res.status})${await errorDetail(res)}.${hint}`, res.status);
     }
 
+    const text = await readBody(res, "the SoundCloud token endpoint");
     let data: SCTokenResponse;
     try {
-      data = (await res.json()) as SCTokenResponse;
+      data = JSON.parse(text) as SCTokenResponse;
     } catch {
       throw new AuthError("SoundCloud token endpoint returned invalid JSON.");
     }
@@ -165,12 +178,4 @@ export function parseRetryAfter(value: string | null, nowMs: number = Date.now()
   const date = Date.parse(trimmed);
   if (Number.isNaN(date)) return undefined;
   return Math.max(0, Math.ceil((date - nowMs) / 1000));
-}
-
-async function safeText(res: Response): Promise<string> {
-  try {
-    return await res.text();
-  } catch {
-    return "";
-  }
 }

@@ -7,7 +7,9 @@ from pathlib import Path
 import librosa
 import numpy as np
 
-from .keys import estimate_key
+from .ffmpeg import AutomixError
+from .keys import detect_key
+from .stretch import load_stereo
 
 SR = 44100
 HOP = 512
@@ -25,6 +27,8 @@ class TrackAnalysis:
     key_confidence: float
     bars: int
     bar_energy: list[float] = field(default_factory=list)
+    key_alternative: str = ""  # Camelot code of the runner-up, worth checking when the confidence is low
+    warnings: list[str] = field(default_factory=list)  # what the user should know about this file
 
     def downbeat(self, bar: int) -> float:
         return self.first_downbeat + bar * 4 * self.beat_period
@@ -64,8 +68,13 @@ def _refine_grid(onset_env: np.ndarray, sr: int, bpm: float, search: float = 0.6
     return best[1], best[2]
 
 
-def _scan_tempo(onset_env: np.ndarray, sr: int, lo: float, hi: float, step: float = 0.05) -> float:
-    """Tempo in [lo, hi] whose best-phase beat grid carries the most onset energy."""
+DEFAULT_BPM_RANGE = (160.0, 190.0)  # drum & bass
+OUTSIDE_FITS_BETTER = 1.35  # measured on synthetic tracks: at most 0.85 at the right tempo, at least 1.6 at a wrong one
+NO_BEAT_BELOW = 1.5  # on-beat onset energy against the average (noise: 1.1, drums: 2.6 and more)
+
+
+def _scan_tempo(onset_env: np.ndarray, sr: int, lo: float, hi: float, step: float = 0.05) -> tuple[float, float]:
+    """(tempo in [lo, hi] whose best-phase beat grid carries the most onset energy, that mean energy)."""
     fps = sr / HOP
     t_end = len(onset_env) / fps
     best = (-1.0, (lo + hi) / 2)
@@ -81,7 +90,36 @@ def _scan_tempo(onset_env: np.ndarray, sr: int, lo: float, hi: float, step: floa
         score = float(onset_env[idx].mean(axis=1).max())
         if score > best[0]:
             best = (score, cand)
-    return best[1]
+    return float(best[1]), best[0]
+
+
+def _find_tempo(onset_env: np.ndarray, sr: int, bpm_range: tuple[float, float], hint: float | None) -> tuple[float, list[str]]:
+    """Coarse tempo plus warnings. A track outside the range would otherwise get a plausible but wrong
+    tempo (a 124 BPM house track reads as 165), so tempos outside it are tried as well."""
+    lo, hi = float(bpm_range[0]), float(bpm_range[1])
+    if hint:
+        # Metadata often gives drum & bass at half tempo; double or halve it into the range if that fits.
+        hint = next((h for h in (hint, hint * 2, hint / 2) if lo <= h <= hi), hint)
+        lo, hi = hint * 0.97, hint * 1.03
+    bpm, score = _scan_tempo(onset_env, sr, lo, hi)
+    other = (0.0, -1.0)
+    for a, b in ((80.0, min(lo, 200.0)), (max(hi, 80.0), 200.0)):
+        if b - a > 1:
+            found = _scan_tempo(onset_env, sr, a, b)
+            # Half and double tempo describe the same beat, so they say nothing about the range.
+            if found[1] > other[1] and all(abs(found[0] / bpm / r - 1) > 0.02 for r in (0.5, 2)):
+                other = found
+    warnings = []
+    if score > 0 and other[1] > OUTSIDE_FITS_BETTER * score:
+        if hint is None and (lo, hi) == DEFAULT_BPM_RANGE:
+            bpm, score = other
+            warnings.append(f"measured at {bpm:.0f} BPM, outside the drum & bass range of 160-190. If that is wrong, set --bpm-range.")
+        else:
+            source = "the BPM given for it" if hint else f"--bpm-range {lo:g} {hi:g}"
+            warnings.append(f"{other[0]:.0f} BPM fits this track much better than {source}; its beat grid is probably wrong.")
+    if score < NO_BEAT_BELOW * float(onset_env.mean()) or onset_env.mean() < 0.05:
+        warnings.append("no clear beat was found, so its tempo and downbeat are guesses; it will not beat-match reliably.")
+    return bpm, warnings
 
 
 def _attack_envelope(y: np.ndarray, sr: int) -> np.ndarray:
@@ -104,13 +142,23 @@ def _low_envelope(y: np.ndarray, sr: int) -> np.ndarray:
 
 
 FINE_HOP = 32  # ~0.7 ms at 44.1 kHz
+FLUX_PART = 1 << 14  # frames of the fine spectrogram computed at once
 FLUX_LAG = 0.003  # seconds
 
 
 def transient_envelope(y: np.ndarray, sr: int) -> np.ndarray:
     """Broadband spectral flux at ~0.7 ms resolution: sharp at kick and snare transients,
     unaffected by sustained (even heavily distorted) bass."""
-    return librosa.onset.onset_strength(y=y, sr=sr, hop_length=FINE_HOP, n_fft=1024, center=True)
+    # Same as onset_strength(y=y, ...), but the spectrogram is made in parts: 1400 frames a second
+    # would take gigabytes for a whole track.
+    n_fft = 1024
+    y = np.pad(y, n_fft // 2)
+    n = 1 + (len(y) - n_fft) // FINE_HOP
+    mel = np.concatenate([
+        librosa.feature.melspectrogram(y=y[i * FINE_HOP : (min(n, i + FLUX_PART) - 1) * FINE_HOP + n_fft],
+                                       sr=sr, hop_length=FINE_HOP, n_fft=n_fft, center=False)
+        for i in range(0, n, FLUX_PART)], axis=1)
+    return librosa.onset.onset_strength(S=librosa.power_to_db(mel), sr=sr, hop_length=FINE_HOP, n_fft=n_fft, center=True)
 
 
 def _fine_phase(y: np.ndarray, sr: int, grid0: float, period: float, window: float = 0.02) -> float:
@@ -227,17 +275,19 @@ def _fit_downbeats(y: np.ndarray, sr: int, first: float, period: float, with_sco
     return float(first_found), float(per)
 
 
-def analyze(path: str | Path, bpm_range: tuple[float, float] = (160.0, 190.0), bpm_hint: float | None = None) -> TrackAnalysis:
-    y, sr = librosa.load(str(path), sr=SR, mono=True)
+def analyze(path: str | Path, bpm_range: tuple[float, float] = DEFAULT_BPM_RANGE, bpm_hint: float | None = None) -> TrackAnalysis:
+    """Tempo, bar grid, key and energy of one file. ``bpm_hint``: a known BPM (e.g. from SoundCloud)."""
+    # Decoded exactly as the mixer decodes it, so MP3 padding cannot shift the grid between the two.
+    y, sr = load_stereo(path).mean(axis=1), SR
     duration = len(y) / sr
+    if duration < 5:
+        raise AutomixError(f"{Path(path).name} is only {duration:.1f} s long, too short to find a beat")
+    if np.abs(y).max() < 1e-4:
+        raise AutomixError(f"{Path(path).name} is silent")
     onset_env = librosa.onset.onset_strength(y=y, sr=sr, hop_length=HOP)
-
-    if bpm_hint:
-        bpm1 = bpm_hint
-    else:
-        # Scan the whole tempo range: librosa's own estimate can be off by a few BPM on
-        # dense, distorted tracks, and the on-beat onset energy peaks very sharply at the true tempo.
-        bpm1 = _scan_tempo(onset_env, sr, *bpm_range)
+    # librosa's own estimate can be off by a few BPM on dense, distorted tracks, while the on-beat
+    # onset energy peaks very sharply at the true tempo.
+    bpm1, warnings = _find_tempo(onset_env, sr, bpm_range, bpm_hint)
     bpm, phase = _refine_grid(onset_env, sr, bpm1, search=0.1)
     period = 60.0 / bpm
 
@@ -250,14 +300,7 @@ def analyze(path: str | Path, bpm_range: tuple[float, float] = (160.0, 190.0), b
     first_downbeat, period = _fit_downbeats(y, sr, phase, period, window=0.03, tempo_search=0.04, phases=4)
     bpm = 60.0 / period
 
-    # Key from harmonic content from C2 up, so the kick sub (~45 Hz) does not skew it.
-    y_h = librosa.effects.harmonic(y)
-    chroma = librosa.feature.chroma_cqt(y=y_h, sr=sr, hop_length=HOP, fmin=librosa.note_to_hz("C2"), n_octaves=6, norm=None)
-    # Weight frames by harmonic energy so drum-only intros/outros barely count.
-    h_rms = librosa.feature.rms(y=y_h, hop_length=HOP)[0][: chroma.shape[1]]
-    w = h_rms**2
-    chroma_w = (chroma[:, : len(w)] * w).sum(axis=1) / (w.sum() + 1e-12)
-    key, camelot, conf = estimate_key(chroma_w)
+    key = detect_key(y, sr)
 
     bars = int((duration - first_downbeat) // (4 * period))
     rms = librosa.feature.rms(y=y, hop_length=HOP)[0]
@@ -272,6 +315,7 @@ def analyze(path: str | Path, bpm_range: tuple[float, float] = (160.0, 190.0), b
 
     return TrackAnalysis(
         path=str(path), duration=duration, bpm=round(bpm, 2), first_downbeat=first_downbeat,
-        beat_period=period, key=key, camelot=camelot, key_confidence=round(conf, 2), bars=bars,
-        bar_energy=bar_energy,
+        beat_period=period, key=key.name, camelot=key.camelot,
+        key_confidence=round(key.confidence, 2), bars=bars, bar_energy=bar_energy, key_alternative=key.alternative,
+        warnings=warnings,
     )

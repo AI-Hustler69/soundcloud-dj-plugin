@@ -1,14 +1,18 @@
 {
   "name": "soundcloud-dj",
   "displayName": "SoundCloud DJ Crate",
-  "version": "0.4.0",
-  "description": "Find SoundCloud tracks with artist-enabled free downloads, check their licenses, and build DJ sets ordered by BPM and Camelot key for harmonic mixing. Metadata and links only: never downloads, rips streams or bypasses download gates.",
+  "version": "0.6.0",
+  "description": "Find SoundCloud tracks with artist-enabled free downloads, check their licenses, build DJ sets ordered by BPM and Camelot key, auto-mix your own files into a beat-matched set, and render an audio-reactive video of the mix. Metadata and links only: never downloads, rips streams or bypasses download gates.",
+  "icon": "./.claude-plugin/icon.png",
   "author": {
     "name": "AI-Hustler69",
     "url": "https://github.com/AI-Hustler69"
   },
   "homepage": "https://github.com/AI-Hustler69/soundcloud-dj-plugin#readme",
   "repository": "https://github.com/AI-Hustler69/soundcloud-dj-plugin",
+  "documentationUrl": "https://github.com/AI-Hustler69/soundcloud-dj-plugin#readme",
+  "supportUrl": "https://github.com/AI-Hustler69/soundcloud-dj-plugin/issues",
+  "privacyPolicyUrl": "https://github.com/AI-Hustler69/soundcloud-dj-plugin/blob/main/PRIVACY.md",
   "license": "MIT",
   "keywords": [
     "soundcloud",
@@ -23,6 +27,8 @@
     "creative-commons",
     "music-discovery",
     "drum-and-bass",
-    "mcp"
+    "mcp",
+    "auto-mix",
+    "music-visualizer"
   ]
 }

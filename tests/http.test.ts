@@ -44,6 +44,24 @@ describe("proxy support", () => {
     expect(res.headers.get("location")).toBe("https://api.soundcloud.com/tracks/1");
   });
 
+  it("accepts host:port without a scheme", () => {
+    const log: string[] = [];
+    for (const value of ["proxy.corp:8080", "10.0.0.1:3128"]) {
+      expect(createProxyFetch({ HTTPS_PROXY: value }, (m) => log.push(m))).toBeTypeOf("function");
+    }
+    expect(log).toEqual(["using the proxy from HTTPS_PROXY", "using the proxy from HTTPS_PROXY"]);
+  });
+
+  it("does not crash on or bypass an unusable proxy: requests fail naming the variable, not its value", async () => {
+    for (const value of ["socks5://user:hunter2@127.0.0.1:1080", "http://user:hunter2@bad host"]) {
+      const log: string[] = [];
+      const proxied = createProxyFetch({ HTTPS_PROXY: value }, (m) => log.push(m))!;
+      const err = (await proxied("https://api.soundcloud.com/").catch((e: unknown) => e)) as Error;
+      expect(err.message).toMatch(/HTTPS_PROXY is set, but/);
+      expect(log.join() + err.message).not.toContain("hunter2");
+    }
+  });
+
   it("honours NO_PROXY", () => {
     expect(createProxyFetch({ HTTPS_PROXY: "http://127.0.0.1:9", NO_PROXY: "soundcloud.com" })).toBeTypeOf("function");
   });
