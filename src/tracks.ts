@@ -44,6 +44,14 @@ function isLabelledFree(title: string, host: string): boolean {
 
 export type PurchaseLinkKind = "download_gate" | "file_host" | "store" | "other";
 
+const PURCHASE_NOTES: Record<PurchaseLinkKind, string> = {
+  download_gate:
+    "Third-party download gate (follow/like/e-mail). Open it yourself in a browser if you accept its conditions; this tool does not bypass or automate gates.",
+  file_host: "External file-hosting link provided by the uploader. Check the track license before public use.",
+  store: "Store / purchase link. Price and terms are set on the store page.",
+  other: "External link set by the uploader. It may lead to a gate or a store; open it yourself to check.",
+};
+
 export interface PurchaseLink {
   url: string;
   title: string | null;
@@ -87,6 +95,68 @@ export interface TrackSummary {
   artwork_url: string | null;
 }
 
+/**
+ * One track in a list (search_tracks, get_playlist). Lists of full summaries
+ * overflow the client's output limit, so rows keep what a DJ needs to choose;
+ * license and link notes move to one legend per result (see legendFor), and
+ * get_track has the rest. Unknown bpm/camelot stay as explicit nulls.
+ */
+export interface TrackRow {
+  id?: string;
+  title?: string;
+  artist?: string;
+  bpm: number | null;
+  camelot: string | null;
+  /** Only when the key has no Camelot code. */
+  key_signature?: string;
+  duration?: string;
+  /** Key into the result's `license_legend`. */
+  license: string;
+  downloadable: boolean;
+  free_download: TrackSummary["free_download"];
+  /** `kind` is a key into the result's `purchase_legend`. */
+  purchase?: { url: string; kind: PurchaseLinkKind; gated: boolean };
+  access?: string;
+  permalink_url?: string;
+}
+
+export interface Legend {
+  license_legend: Record<string, Omit<LicenseInfo, "code">>;
+  purchase_legend?: Record<string, string>;
+}
+
+const licenseKey = (t: TrackSummary) => t.license.code ?? "unknown";
+
+export function toRow(t: TrackSummary): TrackRow {
+  return {
+    ...(t.id && { id: t.id }),
+    ...(t.title && { title: t.title }),
+    ...(t.artist && { artist: t.artist }),
+    bpm: t.bpm,
+    camelot: t.camelot,
+    ...(!t.camelot && t.key_signature && { key_signature: t.key_signature }),
+    ...(t.duration && { duration: t.duration }),
+    license: licenseKey(t),
+    downloadable: t.downloadable,
+    free_download: t.free_download,
+    ...(t.purchase && { purchase: { url: t.purchase.url, kind: t.purchase.kind, gated: t.purchase.gated } }),
+    ...(t.access && { access: t.access }),
+    ...(t.permalink_url && { permalink_url: t.permalink_url }),
+  };
+}
+
+/** The license and link notes that apply to these tracks, each stated once. */
+export function legendFor(tracks: TrackSummary[]): Legend {
+  const licenses = new Map(tracks.map((t) => [licenseKey(t), t.license]));
+  const kinds = new Set(tracks.flatMap((t) => (t.purchase ? [t.purchase.kind] : [])));
+  return {
+    license_legend: Object.fromEntries(
+      [...licenses].map(([key, { label, public_mix, note }]) => [key, { label, public_mix, note }]),
+    ),
+    ...(kinds.size > 0 && { purchase_legend: Object.fromEntries([...kinds].map((k) => [k, PURCHASE_NOTES[k]])) }),
+  };
+}
+
 function hostMatches(host: string, list: string[]): boolean {
   const h = host.toLowerCase();
   return list.some((d) => h === d || h.endsWith(`.${d}`));
@@ -113,7 +183,7 @@ export function classifyPurchaseLink(url: string | null | undefined, title: stri
       kind: "download_gate",
       labelled_free: labelledFree,
       gated: true,
-      note: "Third-party download gate (follow/like/e-mail). Open it yourself in a browser if you accept its conditions; this tool does not bypass or automate gates.",
+      note: PURCHASE_NOTES.download_gate,
     };
   }
   if (hostMatches(host, FILE_HOSTS)) {
@@ -123,7 +193,7 @@ export function classifyPurchaseLink(url: string | null | undefined, title: stri
       kind: "file_host",
       labelled_free: labelledFree,
       gated: false,
-      note: "External file-hosting link provided by the uploader. Check the track license before public use.",
+      note: PURCHASE_NOTES.file_host,
     };
   }
   if (hostMatches(host, STORE_HOSTS)) {
@@ -135,7 +205,7 @@ export function classifyPurchaseLink(url: string | null | undefined, title: stri
       gated: false,
       note: labelledFree
         ? "Store link labelled as free (often name-your-price). Price and terms are set on the store page."
-        : "Store / purchase link.",
+        : PURCHASE_NOTES.store,
     };
   }
   return {
@@ -144,7 +214,7 @@ export function classifyPurchaseLink(url: string | null | undefined, title: stri
     kind: "other",
     labelled_free: labelledFree,
     gated: false,
-    note: "External link set by the uploader. It may lead to a gate or a store; open it yourself to check.",
+    note: PURCHASE_NOTES.other,
   };
 }
 

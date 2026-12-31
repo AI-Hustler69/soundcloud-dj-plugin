@@ -12,11 +12,11 @@ import { applyFilter, emptyStats, hasBpmRange, type FilterStats, type TrackFilte
 import { LICENSE_REMINDER } from "./licenses.js";
 import type { SoundCloudClient } from "./soundcloud/client.js";
 import { MAX_PAGE_SIZE } from "./soundcloud/client.js";
-import { InputError } from "./soundcloud/errors.js";
+import { InputError, SoundCloudError } from "./soundcloud/errors.js";
 import { idFromEmbedHtml, type OEmbedClient } from "./soundcloud/oembed.js";
 import type { SCPlaylist, SCTrack, SCUser } from "./soundcloud/types.js";
 import { assertContentUrl, guessTypeFromUrl, parseIdInput, parsePublicUrl, toUrn, type ResourceType } from "./soundcloud/urls.js";
-import { summarizeTrack, type TrackSummary } from "./tracks.js";
+import { legendFor, summarizeTrack, toRow, type Legend, type TrackRow, type TrackSummary } from "./tracks.js";
 
 export interface ToolContext {
   mode: Mode;
@@ -25,10 +25,15 @@ export interface ToolContext {
 }
 
 export const LIMITED_MODE_HELP =
-  "This needs the official SoundCloud API. Set SOUNDCLOUD_CLIENT_ID and SOUNDCLOUD_CLIENT_SECRET (register an app at https://soundcloud.com/you/apps; SoundCloud currently requires an Artist Pro subscription for new apps). Without them only resolve_url and get_track (by public URL) work, in a limited oEmbed mode.";
+  "Search, playlist checks, BPM, key, license and download information need your own SoundCloud API keys, which are not set up (both a client id and a client secret are needed). " +
+  "What works without keys: paste a public SoundCloud track link to get its title and artist (get_track, resolve_url); try the dj-automix demo, which needs no music; mix audio files you already have with dj-automix; and make a video of a mix with dj-visuals. " +
+  "To add keys: register an app at https://soundcloud.com/you/apps (SoundCloud currently requires an Artist Pro subscription for new apps), set the environment variables SOUNDCLOUD_CLIENT_ID and SOUNDCLOUD_CLIENT_SECRET, then restart the app that runs this server. Do not paste the keys into the chat.";
 
 const OEMBED_LIMITATIONS =
   "Limited oEmbed mode (no API credentials): BPM, key, genre, license, downloadable flag and download links are not available.";
+
+const LIST_NOTE =
+  "Short rows: look up `license` in license_legend and `purchase.kind` in purchase_legend for the notes; use get_track for full details of one track.";
 
 function requireClient(ctx: ToolContext): SoundCloudClient {
   if (ctx.mode !== "api" || !ctx.client) throw new InputError(LIMITED_MODE_HELP);
@@ -48,14 +53,14 @@ export interface SearchTracksInput {
   limit?: number;
 }
 
-export interface SearchTracksResult {
+export type SearchTracksResult = {
   mode: "api";
-  results: TrackSummary[];
+  results: TrackRow[];
   stats: FilterStats & { pages_fetched: number };
   more_available: boolean;
   notes: string[];
   license_reminder: string;
-}
+} & Legend;
 
 export const SEARCH_DEFAULT_LIMIT = 20;
 export const SEARCH_MAX_LIMIT = 50;
@@ -90,6 +95,7 @@ export async function searchTracks(ctx: ToolContext, input: SearchTracksInput): 
   const seen = new Set<string>();
   const results: TrackSummary[] = [];
   let pages = 0;
+  let stoppedBy: string | undefined;
   let nextHref: string | null | undefined;
 
   let page = await client.searchTracks({
@@ -105,10 +111,21 @@ export async function searchTracks(ctx: ToolContext, input: SearchTracksInput): 
     results.push(...applyFilter(raw.map(summarizeTrack), filter, stats, seen));
     nextHref = page.next_href;
     if (results.length >= limit || !nextHref || raw.length === 0 || pages >= SEARCH_MAX_PAGES) break;
-    page = await client.nextPage<SCTrack>(nextHref);
+    try {
+      page = await client.nextPage<SCTrack>(nextHref);
+    } catch (err) {
+      // Keep what earlier pages found instead of throwing it away.
+      if (!(err instanceof SoundCloudError) || results.length === 0) throw err;
+      stoppedBy = err.message;
+      break;
+    }
   }
 
-  const notes: string[] = [];
+  const kept = results.slice(0, limit);
+  const notes: string[] = [LIST_NOTE];
+  if (stoppedBy) {
+    notes.push(`Incomplete: the search stopped after ${pages} page(s), so only the tracks found until then are listed. Reason: ${stoppedBy}`);
+  }
   if (filter.downloadableOnly) {
     notes.push(
       filter.includeFreeDownloadLinks
@@ -129,7 +146,8 @@ export async function searchTracks(ctx: ToolContext, input: SearchTracksInput): 
 
   return {
     mode: "api",
-    results: results.slice(0, limit),
+    results: kept.map(toRow),
+    ...legendFor(kept),
     stats: { ...stats, pages_fetched: pages },
     more_available: Boolean(nextHref) || results.length > limit,
     notes,
@@ -215,11 +233,11 @@ export async function getTrack(ctx: ToolContext, input: { track: string }): Prom
 
 // ---------------------------------------------------------------- get_playlist
 
-export interface PlaylistTrackEntry extends TrackSummary {
+export interface PlaylistTrackEntry extends TrackRow {
   position: number;
 }
 
-export interface GetPlaylistResult {
+export type GetPlaylistResult = {
   mode: "api";
   playlist: {
     urn: string | null;
@@ -236,24 +254,32 @@ export interface GetPlaylistResult {
     gated_links: number;
     not_downloadable: number;
     blocked: number;
-    unavailable: number;
+    /** null when unknown because loading stopped early. */
+    unavailable: number | null;
     truncated: boolean;
+    /** True when SoundCloud failed partway: later tracks were not checked. */
+    incomplete: boolean;
   };
   tracks: PlaylistTrackEntry[];
+  notes: string[];
   license_reminder: string;
-}
+} & Legend;
 
-export const PLAYLIST_DEFAULT_MAX = 200;
+/** 100 rows stay well below the output limit of MCP clients (see the size test). */
+export const PLAYLIST_DEFAULT_MAX = 100;
 export const PLAYLIST_HARD_MAX = 500;
+export const PLAYLIST_MAX_OFFSET = 2000;
 
 export async function getPlaylist(
   ctx: ToolContext,
-  input: { playlist: string; downloadable_only?: boolean; max_tracks?: number },
+  input: { playlist: string; downloadable_only?: boolean; max_tracks?: number; offset?: number },
 ): Promise<GetPlaylistResult> {
   const client = requireClient(ctx);
   const value = input.playlist?.trim();
   if (!value) throw new InputError("Provide a playlist URL, numeric id or URN.");
   const maxTracks = Math.min(PLAYLIST_HARD_MAX, Math.max(1, Math.floor(input.max_tracks ?? PLAYLIST_DEFAULT_MAX)));
+  const offset = Math.min(PLAYLIST_MAX_OFFSET, Math.max(0, Math.floor(input.offset ?? 0)));
+  const end = offset + maxTracks;
 
   const parsed = parseIdInput(value, "playlist");
   let meta: SCPlaylist;
@@ -271,19 +297,35 @@ export async function getPlaylist(
   }
 
   const rawTracks: SCTrack[] = [];
-  let page = await client.getPlaylistTracksPage(urn, Math.min(MAX_PAGE_SIZE, maxTracks), secretToken);
+  let page = await client.getPlaylistTracksPage(urn, Math.min(MAX_PAGE_SIZE, end), secretToken);
   let truncated = false;
+  let stoppedBy: string | undefined;
   for (;;) {
     rawTracks.push(...(page.collection ?? []));
-    if (rawTracks.length >= maxTracks) {
-      truncated = Boolean(page.next_href) || rawTracks.length > maxTracks;
+    if (rawTracks.length >= end) {
+      truncated = Boolean(page.next_href) || rawTracks.length > end;
       break;
     }
     if (!page.next_href || (page.collection ?? []).length === 0) break;
-    page = await client.nextPage<SCTrack>(page.next_href);
+    try {
+      page = await client.nextPage<SCTrack>(page.next_href);
+    } catch (err) {
+      // Keep the tracks already loaded instead of throwing them away.
+      if (!(err instanceof SoundCloudError) || rawTracks.length <= offset) throw err;
+      stoppedBy = err.message;
+      break;
+    }
   }
 
-  const all = rawTracks.slice(0, maxTracks).map((t, i) => ({ position: i + 1, ...summarizeTrack(t) }));
+  const all = rawTracks.slice(offset, end).map((t, i) => ({ position: offset + i + 1, ...summarizeTrack(t) }));
+  const last = offset + all.length;
+  const notes = [LIST_NOTE];
+  if (truncated) {
+    notes.push(`The playlist continues after track ${last}; the summary covers only tracks ${offset + 1}-${last}. Call again with offset=${last} for the next ones.`);
+  }
+  if (stoppedBy) {
+    notes.push(`Incomplete: loading stopped after track ${last}; later tracks were not checked. Call again with offset=${last} to continue. Reason: ${stoppedBy}`);
+  }
   const summary = {
     tracks_checked: all.length,
     downloadable: all.filter((t) => t.downloadable).length,
@@ -292,10 +334,16 @@ export async function getPlaylist(
     not_downloadable: all.filter((t) => t.free_download === "none").length,
     blocked: all.filter((t) => t.access === "blocked").length,
     /** Listed in the playlist's track_count but not returned by the API (private, deleted…). */
-    unavailable: !truncated && typeof meta.track_count === "number" ? Math.max(0, meta.track_count - all.length) : 0,
+    unavailable: stoppedBy
+      ? null
+      : !truncated && typeof meta.track_count === "number"
+        ? Math.max(0, meta.track_count - rawTracks.length)
+        : 0,
     /** True only when max_tracks cut the list short. */
     truncated,
+    incomplete: stoppedBy !== undefined,
   };
+  const listed = input.downloadable_only ? all.filter((t) => t.downloadable) : all;
 
   return {
     mode: "api",
@@ -308,7 +356,9 @@ export async function getPlaylist(
       track_count: typeof meta.track_count === "number" ? meta.track_count : null,
     },
     summary,
-    tracks: input.downloadable_only ? all.filter((t) => t.downloadable) : all,
+    tracks: listed.map((t) => ({ position: t.position, ...toRow(t) })),
+    ...legendFor(listed),
+    notes,
     license_reminder: LICENSE_REMINDER,
   };
 }

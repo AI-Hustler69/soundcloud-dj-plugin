@@ -12,6 +12,7 @@ import {
   getTrack,
   PLAYLIST_DEFAULT_MAX,
   PLAYLIST_HARD_MAX,
+  PLAYLIST_MAX_OFFSET,
   resolveUrl,
   SEARCH_DEFAULT_LIMIT,
   SEARCH_MAX_LIMIT,
@@ -45,10 +46,9 @@ export function createContext(config: Config, deps: ServerDeps = {}): ToolContex
 }
 
 function ok(data: unknown): CallToolResult {
-  return {
-    content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
-    structuredContent: data as Record<string, unknown>,
-  };
+  // Compact text only. No tool declares an outputSchema, so structuredContent is optional
+  // in MCP, and adding it would send every result twice.
+  return { content: [{ type: "text", text: JSON.stringify(data) }] };
 }
 
 function fail(err: unknown): CallToolResult {
@@ -86,7 +86,7 @@ export function createServer(config: Config, deps: ServerDeps = {}): McpServer {
     {
       title: "Search SoundCloud tracks",
       description:
-        "Search SoundCloud tracks by text and/or genre with an optional BPM range. By default returns only tracks whose artist enabled SoundCloud downloads (downloadable = true). Results include BPM, key (with Camelot code), duration, license guidance and links. BPM is missing for many tracks." +
+        "Search SoundCloud tracks by text and/or genre with an optional BPM range. By default returns only tracks whose artist enabled SoundCloud downloads (downloadable = true). Results include BPM, key (with Camelot code), duration, license (explained once in license_legend) and links; get_track has the full details. BPM is missing for many tracks." +
         limited,
       inputSchema: {
         query: z.string().max(200).optional().describe("Free-text search, e.g. 'melodic techno' or an artist name."),
@@ -140,7 +140,7 @@ export function createServer(config: Config, deps: ServerDeps = {}): McpServer {
     {
       title: "Check a SoundCloud playlist for downloadable tracks",
       description:
-        "Walk a playlist/album and mark each track as downloadable, free-download link, gated link or not downloadable, with BPM, key and license. Accepts a playlist URL (…/sets/…), numeric id or URN." +
+        "Walk a playlist/album and mark each track as downloadable, free-download link, gated link or not downloadable, with BPM, key and license (explained once in license_legend). Accepts a playlist URL (…/sets/…), numeric id or URN." +
         limited,
       inputSchema: {
         playlist: z.string().min(1).max(500).describe("Playlist URL, numeric id, or URN soundcloud:playlists:123."),
@@ -151,7 +151,14 @@ export function createServer(config: Config, deps: ServerDeps = {}): McpServer {
           .min(1)
           .max(PLAYLIST_HARD_MAX)
           .default(PLAYLIST_DEFAULT_MAX)
-          .describe(`Maximum tracks to check (1-${PLAYLIST_HARD_MAX}).`),
+          .describe(`Maximum tracks to check and list per call (1-${PLAYLIST_HARD_MAX}). Large values give very long results; prefer offset.`),
+        offset: z
+          .number()
+          .int()
+          .min(0)
+          .max(PLAYLIST_MAX_OFFSET)
+          .default(0)
+          .describe("Skip this many tracks: continue a long playlist where the previous call stopped."),
       },
       annotations: READ_ONLY,
     },
