@@ -9,8 +9,9 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from automix.visuals import (ANALYSIS_SR, RMAX, RSTEPS, Features, Plan, Renderer, TrackSpan, _hsv, analyse,
-                             load_plan, pick_reel_window, render_visuals)
+from automix.ffmpeg import AutomixError
+from automix.visuals import (ANALYSIS_SR, RMAX, RSTEPS, Features, Plan, Renderer, TrackSpan, _bounded_map, _hsv,
+                             analyse, load_plan, pick_reel_window, render_visuals)
 
 FPS = 30
 SR = ANALYSIS_SR
@@ -184,11 +185,65 @@ def test_render_reel_end_to_end(tmp_path, workers):
     assert float(info["format"]["duration"]) == pytest.approx(3.0, abs=0.15)
 
 
-def test_bad_arguments(tmp_path):
-    y, *_ = _drums(seconds=2.0)
+def _wav(tmp_path, seconds=2.0):
     wav = tmp_path / "a.wav"
-    sf.write(wav, y, SR)
-    with pytest.raises(ValueError):
-        render_visuals(str(wav), str(tmp_path / "x.mp4"), fmt="cinema")
-    with pytest.raises(ValueError):
-        render_visuals(str(wav), str(tmp_path / "x.mp4"), start=99.0, workers=1)
+    sf.write(wav, _drums(seconds=seconds)[0], SR)
+    return str(wav)
+
+
+@pytest.mark.parametrize("options,message", [
+    ({"fmt": "cinema"}, "format must be one of"),
+    ({"start": 99.0}, "audio is 2.0 s long"),
+    ({"fps": 0}, "--fps"),
+    ({"duration": -5}, "--duration"),
+])
+def test_bad_arguments_are_explained(tmp_path, options, message):
+    with pytest.raises(AutomixError, match=message):
+        render_visuals(_wav(tmp_path), str(tmp_path / "x.mp4"), workers=1, **options)
+
+
+def test_a_missing_or_unreadable_audio_file_is_named(tmp_path):
+    with pytest.raises(AutomixError, match="not found.*nope.wav"):
+        render_visuals(str(tmp_path / "nope.wav"), str(tmp_path / "x.mp4"))
+    bad = tmp_path / "bad.wav"
+    bad.write_bytes(b"this is not audio")
+    with pytest.raises(AutomixError, match="could not read the audio.*bad.wav"):
+        render_visuals(str(bad), str(tmp_path / "x.mp4"))
+
+
+def test_the_audio_file_is_never_the_output(tmp_path):
+    wav = _wav(tmp_path)
+    before = open(wav, "rb").read()
+    with pytest.raises(AutomixError, match="overwrite"):
+        render_visuals(wav, wav, workers=1)
+    assert open(wav, "rb").read() == before
+
+
+def test_an_encoder_error_shows_its_reason_and_keeps_the_old_video(tmp_path):
+    out = tmp_path / "x.mp4"
+    out.write_bytes(b"older video")
+    with pytest.raises(AutomixError, match="could not write the video.*nope"):
+        render_visuals(_wav(tmp_path), str(out), fmt="square", preset="nope", workers=1)
+    assert out.read_bytes() == b"older video"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.wav", "x.mp4"]
+
+
+def test_frames_do_not_pile_up_while_the_encoder_is_slow():
+    running, most = set(), 0
+
+    class Job:
+        def __init__(self, batch):
+            self.batch = batch
+
+        def result(self):
+            running.discard(self.batch)
+            return self.batch
+
+    def submit(_fn, batch):
+        nonlocal most
+        running.add(batch)
+        most = max(most, len(running))
+        return Job(batch)
+
+    assert list(_bounded_map(submit, list(range(50)), 4)) == list(range(50))
+    assert most == 4

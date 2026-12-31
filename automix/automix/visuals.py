@@ -17,10 +17,14 @@ import json
 import math
 import subprocess
 import sys
+import tempfile
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
+
+from .ffmpeg import AutomixError, error_text, ffmpeg_exe, run_ffmpeg
 
 FORMATS = {  # name: (output size, internal render size)
     "youtube": ((1920, 1080), (960, 540)),
@@ -40,14 +44,16 @@ ANALYSIS_SR = 22050
 
 def decode(path: str | Path, sr: int = ANALYSIS_SR, start: float = 0.0, duration: float | None = None) -> np.ndarray:
     """Mono float32 audio through ffmpeg (any format ffmpeg reads, including the audio of a video)."""
-    cmd = ["ffmpeg", "-v", "error", "-nostdin"]
+    if not Path(path).is_file():
+        raise AutomixError(f"The audio file was not found: {path}")
+    cmd = []
     if start > 0:
         cmd += ["-ss", f"{start:.3f}"]
     cmd += ["-i", str(path)]
     if duration:
         cmd += ["-t", f"{duration:.3f}"]
     cmd += ["-vn", "-ac", "1", "-ar", str(sr), "-f", "f32le", "-"]
-    raw = subprocess.run(cmd, check=True, capture_output=True).stdout
+    raw = run_ffmpeg(cmd, f"read the audio of {path}").stdout
     return np.frombuffer(raw, dtype=np.float32).copy()
 
 
@@ -100,7 +106,7 @@ def analyse(audio: np.ndarray, fps: int = 30, sr: int = ANALYSIS_SR) -> Features
     hop = sr / fps
     n_frames = int(len(audio) / hop)
     if n_frames < 2:
-        raise ValueError("audio too short for visuals")
+        raise AutomixError("The audio is too short for a video.")
     # Resample the STFT grid onto exact video frames: compute with an integer hop, then interpolate.
     ihop = int(round(hop))
     S = np.abs(librosa.stft(audio, n_fft=2048, hop_length=ihop, center=True)) ** 2
@@ -470,6 +476,7 @@ class VisualsResult:
     stills: list[str]
 
 
+BATCH = 15  # frames per job: 23 MB of picture at youtube size
 _WORKER: dict = {}
 
 
@@ -480,6 +487,18 @@ def _worker_init(w: int, h: int, header: str) -> None:
 def _worker_render(jobs: list[tuple]) -> bytes:
     r = _WORKER["r"]
     return b"".join(r.frame(*job).tobytes() for job in jobs)
+
+
+def _bounded_map(submit, batches: list, window: int):
+    """Results in order with at most ``window`` batches in flight, so frames cannot pile up in memory when
+    the encoder is slower than the drawing."""
+    waiting: deque = deque()
+    for b in batches:
+        waiting.append(submit(_worker_render, b))
+        if len(waiting) >= window:
+            yield waiting.popleft().result()
+    while waiting:
+        yield waiting.popleft().result()
 
 
 def _frame_jobs(plan: Plan, feats: Features, f0: int, nfr: int, total: float) -> list[tuple]:
@@ -514,9 +533,19 @@ def render_visuals(audio_path: str, out: str, fmt: str = "youtube", mix_json: st
     """Render the video. ``reel_auto`` picks the most energetic drop (needs ``duration``, default 30 s)."""
     import multiprocessing as mp
     import os
+    from concurrent.futures import ProcessPoolExecutor
+    from concurrent.futures.process import BrokenProcessPool
 
     if fmt not in FORMATS:
-        raise ValueError(f"format must be one of {', '.join(FORMATS)}")
+        raise AutomixError(f"The format must be one of {', '.join(FORMATS)}.")
+    if fps < 1:
+        raise AutomixError("--fps must be 1 or more; 30 is the usual value.")
+    if duration is not None and duration <= 0:
+        raise AutomixError("--duration must be more than 0 seconds.")
+    ffmpeg = ffmpeg_exe()
+    target = Path(out)
+    if target.exists() and Path(audio_path).exists() and target.samefile(audio_path):
+        raise AutomixError("The video would overwrite the audio file. Choose another name with -o.")
     (ow, oh), (w, h) = FORMATS[fmt]
     plan = load_plan(mix_json, palette)
     feats = analyse(decode(audio_path), fps)
@@ -528,55 +557,80 @@ def render_visuals(audio_path: str, out: str, fmt: str = "youtube", mix_json: st
     duration = min(duration or total - start, total - start)
     f0, nfr = int(round(start * fps)), int(duration * fps)
     if nfr < 1:
-        raise ValueError("nothing to render: start is at or past the end of the audio")
+        raise AutomixError(f"There is nothing to render: the audio is {total:.1f} s long and the video would start "
+                           f"at {start:.1f} s. Choose an earlier --start or a longer --duration.")
     jobs = _frame_jobs(plan, feats, f0, nfr, total)
 
-    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    part = target.with_name(f"{target.stem}.part{target.suffix}")  # renamed when finished: no broken video is left
     vf = f"scale={ow}:{oh}:flags=lanczos,format=yuv420p"
-    cmd = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(fps),
+    cmd = [ffmpeg, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(fps),
            "-i", "-", "-ss", f"{start:.3f}", "-t", f"{duration:.3f}", "-i", str(audio_path),
            "-map", "0:v", "-map", "1:a", "-vf", vf, "-c:v", "libx264", "-preset", preset, "-crf", str(crf),
-           "-c:a", "aac", "-b:a", "320k", "-movflags", "+faststart", "-shortest", str(out)]
-    workers = workers or max(1, (os.cpu_count() or 2) - 1)
-    chunk = fps * 2
-    batches = [jobs[a : a + chunk] for a in range(0, nfr, chunk)]
+           "-c:a", "aac", "-b:a", "320k", "-movflags", "+faststart", "-shortest", str(part)]
+    workers = min(max(1, workers or (os.cpu_count() or 2) - 1), 61)  # 61: the most Windows allows
+    batches = [jobs[a : a + BATCH] for a in range(0, nfr, BATCH)]
     still_at = sorted(set(np.linspace(nfr * 0.1, nfr * 0.9, stills).astype(int).tolist())) if stills else []
     still_paths: list[str] = []
     frame_bytes = w * h * 3
-    enc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
-    try:
-        if workers > 1:
-            ctx = mp.get_context("spawn")  # same behaviour on Windows, macOS and Linux
-            pool = ctx.Pool(workers, initializer=_worker_init, initargs=(w, h, header))
-            results = pool.imap(_worker_render, batches)
-        else:
-            _worker_init(w, h, header)
-            pool, results = None, map(_worker_render, batches)
-        done = 0
-        for data in results:
-            enc.stdin.write(data)
-            for si in still_at:
-                if done <= si < done + len(data) // frame_bytes:
-                    from PIL import Image
+    done, stopped, finished, pool = 0, False, False, None
+    with tempfile.TemporaryFile() as errors:  # a file, not a pipe: nobody has to empty it while frames are written
+        enc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=errors)
+        try:
+            if workers > 1:  # "spawn": the same behaviour on Windows, macOS and Linux
+                pool = ProcessPoolExecutor(workers, mp.get_context("spawn"), _worker_init, (w, h, header))
+                results = _bounded_map(pool.submit, batches, workers + 2)
+            else:
+                _worker_init(w, h, header)
+                results = map(_worker_render, batches)
+            for data in results:
+                try:
+                    enc.stdin.write(data)
+                except OSError:  # ffmpeg has stopped; its own message is read below
+                    stopped = True
+                    break
+                for si in still_at:
+                    if done <= si < done + len(data) // frame_bytes:
+                        from PIL import Image
 
-                    fr = np.frombuffer(data, np.uint8, count=frame_bytes, offset=(si - done) * frame_bytes)
-                    p = str(Path(out).with_suffix("")) + f"_still_{len(still_paths) + 1}.png"
-                    Image.fromarray(fr.reshape(h, w, 3)).resize((ow, oh), Image.LANCZOS).save(p)
-                    still_paths.append(p)
-            done += len(data) // frame_bytes
-            if progress:
-                progress(done, nfr)
-        if pool is not None:
-            pool.close()
-            pool.join()
-    finally:
-        enc.stdin.close()
-        rc = enc.wait()
-    if rc != 0:
-        raise RuntimeError("ffmpeg failed while encoding the video")
+                        fr = np.frombuffer(data, np.uint8, count=frame_bytes, offset=(si - done) * frame_bytes)
+                        p = str(target.with_suffix("")) + f"_still_{len(still_paths) + 1}.png"
+                        Image.fromarray(fr.reshape(h, w, 3)).resize((ow, oh), Image.LANCZOS).save(p)
+                        still_paths.append(p)
+                done += len(data) // frame_bytes
+                if progress:
+                    progress(done, nfr)
+            try:
+                enc.stdin.close()
+            except OSError:
+                stopped = True
+            rc = enc.wait()
+            errors.seek(0)
+            # ffmpeg may stop by itself on the last frames, when the audio ends a moment earlier
+            if rc != 0 or (stopped and nfr - done > 2 * fps):
+                first = b"\n".join(errors.read().splitlines()[:2])  # the cause; what follows are its consequences
+                raise AutomixError("ffmpeg could not write the video: "
+                                   + (error_text(first) or f"it stopped early with exit status {rc}"))
+            finished = True
+        except BrokenProcessPool as e:
+            raise AutomixError("A drawing process stopped unexpectedly, often because the computer ran out of memory. "
+                               "Close other programs or try --workers 1.") from e
+        finally:
+            if pool is not None:
+                pool.shutdown(cancel_futures=True)
+            if enc.poll() is None:  # we are leaving because of an error or Ctrl+C
+                enc.kill()
+                enc.wait()
+            if not finished:
+                part.unlink(missing_ok=True)
+    try:
+        part.replace(target)
+    except OSError as e:
+        raise AutomixError(f"The video is finished but could not be renamed to {target} (is that file open in a "
+                           f"player?). You find it at {part}.") from e
     return VisualsResult(str(out), round(start, 3), round(duration, 3), nfr, (ow, oh), still_paths)
 
 
 def _print_progress(i: int, n: int) -> None:
-    if i == n or i % 900 < 60:
+    if i == n or i % 900 < BATCH:
         print(f"  {100 * i / max(1, n):5.1f} %", file=sys.stderr, flush=True)
