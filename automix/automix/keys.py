@@ -29,27 +29,6 @@ CAMELOT_MAJOR = {0: 8, 7: 9, 2: 10, 9: 11, 4: 12, 11: 1, 6: 2, 1: 3, 8: 4, 3: 5,
 CAMELOT_MINOR = {9: 8, 4: 9, 11: 10, 6: 11, 1: 12, 8: 1, 3: 2, 10: 3, 5: 4, 0: 5, 7: 6, 2: 7}
 
 
-def estimate_key(chroma_mean: np.ndarray) -> tuple[str, str, float]:
-    """Return (key name, Camelot code, confidence 0..1) from a 12-bin mean chroma."""
-    c = np.asarray(chroma_mean, dtype=float)
-    if c.shape != (12,) or not np.any(c):
-        return ("unknown", "", 0.0)
-    scores = []
-    for pc in range(12):
-        for minor, prof in ((False, MAJOR_PROFILE), (True, MINOR_PROFILE)):
-            r = np.corrcoef(c, np.roll(prof, pc))[0, 1]
-            scores.append((r, pc, minor))
-    scores.sort(reverse=True)
-    best, second = scores[0], scores[1]
-    r, pc, minor = best
-    name = f"{PITCHES[pc]} {'minor' if minor else 'major'}"
-    code = f"{(CAMELOT_MINOR if minor else CAMELOT_MAJOR)[pc]}{'A' if minor else 'B'}"
-    confidence = float(np.clip((r - second[0]) * 5 + max(r, 0) * 0.5, 0, 1))
-    return (name, code, confidence)
-
-
-# How well a bass note (semitones above the tonic) fits a key: the tonic dominates, scale tones help
-# a little, notes outside the scale count against the key.
 BASS_FIT_MAJOR = np.array([1, -0.1, 0.2, -0.1, 0.3, 0.25, -0.1, 0.35, -0.1, 0.25, 0.1, 0.1])
 BASS_FIT_MINOR = np.array([1, 0.25, 0.1, 0.35, -0.1, 0.2, -0.1, 0.35, 0.2, -0.1, 0.3, 0])
 # Weights tuned on synthetic tracks only (see tests/test_keys.py); neighbouring values score the same.

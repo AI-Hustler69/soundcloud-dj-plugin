@@ -11,7 +11,7 @@ import soundfile as sf
 
 from automix.analysis import TrackAnalysis, analyze, fold_tempo
 from automix.ffmpeg import AutomixError
-from automix.keys import compatibility, estimate_key, MINOR_PROFILE
+from automix.keys import compatibility
 from automix.mixer import TrackInput, order_crate, render_mix
 from automix.report import cue_sheet, tracklist, ts, write_outputs
 from automix.stretch import SR
@@ -38,14 +38,6 @@ def test_camelot_compatibility_rules():
     assert compatibility("8A", "3B") == "clash"
     assert compatibility("", "8A") == "unknown"
     assert compatibility("13A", "8A") == "unknown"
-
-
-def test_estimate_key_from_profile():
-    # A pure A-minor profile must come back as A minor / 8A.
-    name, code, conf = estimate_key(np.roll(MINOR_PROFILE, 9))
-    assert (name, code) == ("A minor", "8A")
-    assert conf > 0.5
-    assert estimate_key(np.zeros(12))[1] == ""
 
 
 def test_fold_tempo_into_dnb_range():

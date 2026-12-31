@@ -8,13 +8,12 @@ from scipy.signal import butter, correlate, sosfiltfilt
 
 from .analysis import TrackAnalysis, _fit_downbeats
 from .ffmpeg import AutomixError
-from .keys import compatibility
+from .keys import UNSURE_BELOW, compatibility
 from .master import DEFAULT_TARGET_LUFS, TRUE_PEAK_CEILING_DB, MasterReport, integrated_lufs, master, true_peak  # noqa: F401
 from .stretch import SR, load_stereo, time_stretch
 
 CROSSOVER_HZ = 180.0
 MAX_STRETCH = 0.08  # warn above +-8 %
-KEY_SURE = 0.5  # an estimated key below this confidence is marked as uncertain
 TRACK_LUFS = -14.0  # every track is levelled to this before blending (the master sets the final loudness)
 
 
@@ -335,7 +334,7 @@ def render_mix(tracks: list[TrackInput], bpm: float | None = None, transition_ba
                 g_high *= _ramp(idx, m + int(half * bar * SR), m + int(trans[i] * bar * SR), rising=False)
             mix[s0 + c0 : s0 + c1] += low * g_low[:, None] + high * g_high[:, None]
 
-        uncertain = not t.camelot and t.analysis.key_confidence < KEY_SURE
+        uncertain = not t.camelot and t.analysis.key_confidence < UNSURE_BELOW
         placed.append(PlacedTrack(
             title=t.title, start=start, first_downbeat=start + first, end=ends[i], bpm_original=t.analysis.bpm,
             stretch_pct=round(100 * (ratio - 1), 2), camelot=_key(t),
