@@ -7,18 +7,11 @@ import { toCamelot } from "./camelot.js";
 import { describeLicense, type LicenseInfo } from "./licenses.js";
 import type { SCTrack } from "./soundcloud/types.js";
 
-/** Third-party download gates (follow / like / e-mail to download). Never followed or bypassed. */
-const GATE_HOSTS = [
-  "hypeddit.com",
-  "toneden.io",
-  "gate.fm",
-  "show.co",
-  "feature.fm",
-  "ffm.to",
-  "edmdistrict.com",
-  "dmgate.com",
-  "unlockthemusic.com",
-];
+/** Sites whose purpose is "follow / like / e-mail to download". */
+const DOWNLOAD_GATE_HOSTS = ["hypeddit.com", "toneden.io", "gate.fm", "edmdistrict.com", "dmgate.com", "unlockthemusic.com"];
+
+/** Third-party download gates, plus smart-link sites that can carry one. Never followed or bypassed. */
+const GATE_HOSTS = [...DOWNLOAD_GATE_HOSTS, "show.co", "feature.fm", "ffm.to"];
 
 const FILE_HOSTS = ["dropbox.com", "drive.google.com", "mega.nz", "wetransfer.com", "we.tl", "mediafire.com", "box.com"];
 
@@ -34,7 +27,20 @@ const STORE_HOSTS = [
   "boomkat.com",
 ];
 
-const FREE_TITLE_RE = /\b(free|gratis|freebie)\b|\bfree\s*(dl|download)\b|\bdownload\b|\bdl\b/i;
+const FREE_RE = /\b(free|gratis|freebies?|freedl|freedownload)\b/i;
+const NOT_FREE_RE = /\b(not|isn['’]?t|non|no longer)[\s-]+(for[\s-]+)?free\b/i;
+const DOWNLOAD_RE = /\b(download|dl)\b/i;
+const PAID_RE = /\b(buy|purchase|stream)\b/i;
+
+/**
+ * "Download on Beatport" is a purchase, so the title must say "free". A bare
+ * "Download" counts only on file hosts and dedicated download gates.
+ */
+function isLabelledFree(title: string, host: string): boolean {
+  if (NOT_FREE_RE.test(title)) return false;
+  if (FREE_RE.test(title)) return true;
+  return DOWNLOAD_RE.test(title) && !PAID_RE.test(title) && hostMatches(host, [...FILE_HOSTS, ...DOWNLOAD_GATE_HOSTS]);
+}
 
 export type PurchaseLinkKind = "download_gate" | "file_host" | "store" | "other";
 
@@ -42,7 +48,7 @@ export interface PurchaseLink {
   url: string;
   title: string | null;
   kind: PurchaseLinkKind;
-  /** The link text suggests a free download (e.g. "Free Download"). */
+  /** The link text offers a free download (e.g. "Free Download"). */
   labelled_free: boolean;
   /** Requires a follow / like / e-mail gate on a third-party site. */
   gated: boolean;
@@ -98,7 +104,7 @@ export function classifyPurchaseLink(url: string | null | undefined, title: stri
   } catch {
     return null;
   }
-  const labelledFree = cleanTitle ? FREE_TITLE_RE.test(cleanTitle) : false;
+  const labelledFree = cleanTitle ? isLabelledFree(cleanTitle, host) : false;
 
   if (hostMatches(host, GATE_HOSTS)) {
     return {
