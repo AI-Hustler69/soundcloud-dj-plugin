@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from dataclasses import asdict
 from pathlib import Path
@@ -9,6 +10,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
+from .ffmpeg import AutomixError, ffmpeg_exe, run_ffmpeg
 from .mixer import MixResult
 from .stretch import SR
 
@@ -27,7 +29,10 @@ def tracklist(result: MixResult) -> str:
     lines = [f"Automix at {result.bpm} BPM · {ts(result.duration)}", ""]
     for i, t in enumerate(result.tracks, 1):
         lic = f" · license: {t.license}" if t.license else ""
-        lines.append(f"{i:>2}. {ts(t.first_downbeat)}  {t.title}  [{t.camelot or '?'}; {t.bpm_original} BPM, {t.stretch_pct:+.1f} %]{lic}")
+        key = t.camelot or "?"
+        if t.camelot_uncertain:
+            key += " uncertain" + (f", maybe {t.camelot_alternative}" if t.camelot_alternative else "")
+        lines.append(f"{i:>2}. {ts(t.first_downbeat)}  {t.title}  [{key}; {t.bpm_original} BPM, {t.stretch_pct:+.1f} %]{lic}")
     lines.append("")
     for tr in result.transitions:
         off = ""
@@ -59,11 +64,13 @@ def tracklist(result: MixResult) -> str:
 
 
 def cue_sheet(result: MixResult, audio_name: str) -> str:
-    out = [f'FILE "{audio_name}" MP3']
+    kind = "MP3" if audio_name.lower().endswith(".mp3") else "WAVE"
+    out = [f'FILE "{audio_name}" {kind}']
     for i, t in enumerate(result.tracks, 1):
         sec = max(0.0, t.first_downbeat if i > 1 else 0.0)
         frames = int(round(sec * 75))
-        out += [f"  TRACK {i:02d} AUDIO", f'    TITLE "{t.title}"',
+        title = re.sub(r"\s+", " ", t.title).replace('"', "'")  # the format cannot escape quotes
+        out += [f"  TRACK {i:02d} AUDIO", f'    TITLE "{title}"',
                 f"    INDEX 01 {frames // 75 // 60:02d}:{frames // 75 % 60:02d}:{frames % 75:02d}"]
     return "\n".join(out) + "\n"
 
@@ -72,46 +79,56 @@ MP3_CEILING_DB = -1.0  # the decoded MP3 must stay under this true peak
 
 
 def _mp3_true_peak(path: Path) -> float:
-    from .master import true_peak
+    from .master import CHUNK, true_peak_blocks
 
-    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-f", "f32le", "-ac", "2", "-ar", str(SR), "-"],
-                         check=True, capture_output=True).stdout
-    x = np.frombuffer(raw, dtype=np.float32).reshape(-1, 2)
-    tp = true_peak(x)
+    def blocks(pipe):
+        while raw := pipe.read(CHUNK * 8):  # 2 channels of 4 bytes
+            yield np.frombuffer(raw, dtype=np.float32).reshape(-1, 2)
+
+    # Read the decoded audio from a pipe: an hour of it would take 1.3 GB in memory.
+    with subprocess.Popen([ffmpeg_exe(), "-v", "quiet", "-nostdin", "-i", str(path), "-f", "f32le", "-ac", "2",
+                           "-ar", str(SR), "-"], stdout=subprocess.PIPE) as p:
+        tp = true_peak_blocks(blocks(p.stdout))
+    if p.returncode != 0:
+        raise AutomixError(f"ffmpeg could not read back the MP3 it wrote: {path}")
     return 20 * np.log10(tp) if tp > 0 else float("-inf")
 
 
 def _encode_mp3(wav: Path, mp3_path: Path) -> float:
     """Encode at 320 kbps; the encoder can overshoot a limited master by 1-2 dB, so measure the decoded
     file and, if needed, encode once more with that much less gain. Returns the MP3's true peak in dBTP."""
-    cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(wav), "-c:a", "libmp3lame", "-b:a", "320k"]
-    subprocess.run(cmd + [str(mp3_path)], check=True)
+    def encode(*extra: str) -> None:
+        run_ffmpeg(["-y", "-i", str(wav), *extra, "-c:a", "libmp3lame", "-b:a", "320k", str(mp3_path)],
+                   f"write {mp3_path}")
+
+    encode()
     tp = _mp3_true_peak(mp3_path)
     if tp > MP3_CEILING_DB:
-        trim = MP3_CEILING_DB - 0.2 - tp
-        subprocess.run(cmd[:-4] + ["-af", f"volume={trim:.2f}dB"] + cmd[-4:] + [str(mp3_path)], check=True)
+        encode("-af", f"volume={MP3_CEILING_DB - 0.2 - tp:.2f}dB")
         tp = _mp3_true_peak(mp3_path)
     return tp
 
 
+def output_paths(out_base: str | Path, mp3: bool = True) -> dict[str, Path]:
+    """The files a mix is written to. Only a typed .wav or .mp3 is cut off, so "My Mix vol. 2" keeps its name."""
+    base = Path(out_base).expanduser()
+    name = base.stem if base.suffix.lower() in (".wav", ".mp3") else base.name
+    if not name:
+        raise AutomixError(f"-o needs a file name for the mix, for example: {base / 'mix'}")
+    suffixes = {"wav": ".wav", "mp3": ".mp3", "tracklist": ".tracklist.txt", "cue": ".cue", "json": ".json"}
+    return {k: base.parent / (name + s) for k, s in suffixes.items() if mp3 or k != "mp3"}
+
+
 def write_outputs(result: MixResult, out_base: str | Path, mp3: bool = True) -> dict[str, str]:
-    base = Path(out_base)
-    base.parent.mkdir(parents=True, exist_ok=True)
-    wav = base.with_suffix(".wav")
+    paths = output_paths(out_base, mp3)
+    wav = paths["wav"]
+    wav.parent.mkdir(parents=True, exist_ok=True)
     sf.write(wav, result.audio, SR, subtype="PCM_16")
-    files = {"wav": str(wav)}
     if mp3:
-        mp3_path = base.with_suffix(".mp3")
-        mp3_tp = _encode_mp3(wav, mp3_path)
-        files["mp3"] = str(mp3_path)
-    txt = base.with_suffix(".tracklist.txt")
-    txt.write_text(tracklist(result), encoding="utf-8")
-    files["tracklist"] = str(txt)
-    cue = base.with_suffix(".cue")
-    cue.write_text(cue_sheet(result, Path(files.get("mp3", wav)).name), encoding="utf-8")
-    files["cue"] = str(cue)
-    js = base.with_suffix(".json")
-    js.write_text(json.dumps({
+        mp3_tp = _encode_mp3(wav, paths["mp3"])
+    paths["tracklist"].write_text(tracklist(result), encoding="utf-8")
+    paths["cue"].write_text(cue_sheet(result, paths.get("mp3", wav).name), encoding="utf-8")
+    paths["json"].write_text(json.dumps({
         "bpm": result.bpm, "duration": round(result.duration, 2),
         "master": None if result.master is None else {
             k: (float(v) if v is not None and np.isfinite(v) else None) for k, v in vars(result.master).items()},
@@ -121,5 +138,4 @@ def write_outputs(result: MixResult, out_base: str | Path, mp3: bool = True) -> 
         "mp3_true_peak_db": round(mp3_tp, 2) if mp3 and np.isfinite(mp3_tp) else None,
         "warnings": result.warnings, "license_note": LICENSE_NOTE,
     }, indent=2, ensure_ascii=False), encoding="utf-8")
-    files["json"] = str(js)
-    return files
+    return {k: str(p) for k, p in paths.items()}
