@@ -1,55 +1,69 @@
 ---
 name: dj-automix
-description: Mix local audio files into one continuous, beat-matched DJ mix (time-stretch to one tempo, phrase-aligned transitions with a bass swap, optional samples such as loops, horns, vocals and risers placed on the grid, tracklist and cue sheet). Use when the user wants to auto-mix, beat-match or blend tracks they already have as files, or turn a crate built with dj-crate into an actual mix. Works only on files the user provides; never downloads anything.
+description: Mix local audio files into one continuous, beat-matched DJ mix (time-stretch to one tempo, phrase-aligned transitions with a bass swap, optional samples such as loops, horns, vocals and risers placed on the grid, tracklist and cue sheet), or run a demo mix that needs no music and no API keys. Use when the user wants to auto-mix, beat-match or blend tracks they already have as files, turn a crate built with dj-crate into an actual mix, or try the plugin out. Works only on files the user provides; never downloads anything.
 ---
 
 # DJ automix (prototype)
 
-Turn tracks the user **already has as local files** into a continuous mix with the bundled `automix` tool. Reply in the user's language.
+Turn tracks the user **already has as local files** into a continuous mix with the bundled `automix` tool. No API keys are needed. Reply in the user's language.
 
 ## Hard rules
 
-- Use **only files the user gives you** (paths they name, or files they upload). Never download, stream-rip or record audio from SoundCloud or anywhere else, and never suggest tools that do. If the user has no files yet, point them to the track pages from `dj-crate`, where they can use SoundCloud's own Download button.
+- Use **only files the user gives you** (paths they name, or files they upload). Never download, stream-rip or record audio from SoundCloud or anywhere else, and never suggest tools that do. If the user has no files yet, offer the demo (step 2), or point them to the track pages from `dj-crate`, where they can use SoundCloud's own Download button.
 - Tell the user the result was checked by measurement, not by ear, and that they should listen before publishing.
 - Always pass on the license note from the tracklist. "Free download" usually means personal use only, so a published mix needs every track's license to allow it.
 
-## 1. Set up (once)
+## The command
 
-The tool lives in `${CLAUDE_PLUGIN_ROOT}/automix`. Create its Python environment in the plugin's data folder, which survives plugin updates:
-
-```bash
-ffmpeg -hide_banner -filters | grep -q rubberband && echo "ffmpeg ok" || echo "ffmpeg without rubberband"
-```
-
-macOS and Linux:
+Everything runs through one script that behaves the same on Windows, macOS and Linux. Below, `DJ` stands for:
 
 ```bash
-python3 -m venv "${CLAUDE_PLUGIN_DATA}/automix-venv" && "${CLAUDE_PLUGIN_DATA}/automix-venv/bin/python" -m pip install -q -r "${CLAUDE_PLUGIN_ROOT}/automix/requirements.txt"
+python3 "${CLAUDE_PLUGIN_ROOT}/automix/dj.py" --data "${CLAUDE_PLUGIN_DATA}"
 ```
 
-Windows (Claude Code runs Git Bash there; a venv has `Scripts/python.exe` instead of `bin/python`):
+- On Windows use `py -3` instead of `python3`, or `python` if `py` is missing. The rest is the same in Git Bash and PowerShell.
+- Python 3.11 or newer is needed. If `python3` is older, try `python3.13`, `python3.12` or `python3.11` before asking the user to install one.
+- Keep the quotes, because the folders can contain spaces. Run one command at a time.
+
+## 1. Check first, every session
 
 ```bash
-python -m venv "${CLAUDE_PLUGIN_DATA}/automix-venv" && "${CLAUDE_PLUGIN_DATA}/automix-venv/Scripts/python.exe" -m pip install -q -r "${CLAUDE_PLUGIN_ROOT}/automix/requirements.txt"
+DJ doctor
 ```
 
-Below, `PY` stands for `${CLAUDE_PLUGIN_DATA}/automix-venv/bin/python`, or `${CLAUDE_PLUGIN_DATA}/automix-venv/Scripts/python.exe` on Windows.
+It changes nothing. It prints one line per requirement, and under each `FIX` line what to do.
 
-- If ffmpeg is missing or built without rubberband, tell the user how to install it and stop: `brew install ffmpeg` on macOS, the "full" build from gyan.dev on Windows (put its `bin` folder on PATH), or a full ffmpeg build on Linux.
-- Python 3.11 or newer is required.
+- **Ready to mix:** go on.
+- **Python packages missing:** tell the user it will download about 500 MB of Python packages into the plugin's own data folder and take a few minutes, then run `DJ setup`. It ends with the same check.
+- **ffmpeg missing or without rubberband:** show the user the install command that `doctor` printed for their system, and ask before you run it. After installing, the terminal and Claude Code may need a restart so that they see it. Then run `DJ doctor` again.
+- **No SoundCloud API keys:** not a problem here. Do not ask for them.
 
-## 2. Build the crate file
+If a command fails, pass on its message: it says what to do. Do not work around it with another tool.
 
-Write a crate JSON with the tracks **in play order**. When the tracks came from `dj-crate` / `get_track`, copy the Camelot key and license into it; metadata keys override the tool's audio estimate:
+## 2. No music at hand? Offer the demo
+
+If the user has named no files, or just wants to see what the plugin does, offer the demo. It builds four synthetic drum & bass tracks and mixes them:
+
+```bash
+DJ demo -o "/abs/path/out/demo"
+```
+
+Then report as in step 5 and offer to mix the user's own files or to make a video of the demo with `dj-visuals`.
+
+## 3. Build the crate file
+
+Write a crate JSON with the tracks **in play order**. Copy what you know from `dj-crate` / `get_track`; it overrides the tool's own estimates:
 
 ```json
 [
-  {"path": "/abs/path/one.mp3", "title": "Artist A - One", "camelot": "8A", "license": "cc-by"},
-  {"path": "/abs/path/two.mp3", "title": "Artist B - Two", "camelot": "9A", "license": "cc-by-nc"}
+  {"path": "/abs/path/one.mp3", "title": "Artist A - One", "bpm": 174, "camelot": "8A", "license": "cc-by"},
+  {"path": "/abs/path/two.mp3", "title": "Artist B - Two", "bpm": 172, "camelot": "9A", "license": "cc-by-nc"}
 ]
 ```
 
-Without metadata, list just `path` and `title`, or use `--files` (step 3) and the tool estimates the keys.
+- Only `path` is required. `bpm` tells the beat detection where to look, which settles half-time and double-time doubts. Leave out what you do not know; never guess it.
+- On Windows write paths with forward slashes (`C:/Users/me/Music/one.mp3`), because a single backslash is not valid in JSON.
+- Without metadata you can skip the file and use `--files` (step 4).
 
 ### Samples (optional)
 
@@ -72,12 +86,10 @@ If the user does not say where samples should go, propose positions that DJs typ
 - a percussion loop over the 8 bars before a transition;
 - a riser ending on a drop.
 
-## 3. Mix
-
-Run it from the tool's folder so the `automix` package is importable:
+## 4. Mix
 
 ```bash
-cd "${CLAUDE_PLUGIN_ROOT}/automix" && PY -m automix mix --crate /abs/path/crate.json -o /abs/path/out/mix
+DJ mix --crate "/abs/path/crate.json" -o "/abs/path/out/mix"
 ```
 
 Options:
@@ -85,25 +97,23 @@ Options:
 - `--bpm 174` for a fixed tempo (the default is the crate's median);
 - `--bars 32` for longer blends (default 16; must be even);
 - `--auto-order` to sort by BPM and Camelot;
-- `--bpm-range 120 135` for house or techno (the default 160–190 suits drum & bass);
+- `--bpm-range 120 135` says which tempos to expect. The default 160–190 suits drum & bass; a track with a clear beat outside it is measured at its own tempo, with a warning. Set the range for house, techno and other genres;
 - `--clash-bars 8` for a shorter blend where two keys clash (DJs cut quickly between clashing basslines). Use it whenever the order has a `clash` you cannot avoid;
 - `--lufs -9` sets the master loudness (the default -9 LUFS suits a club mix); `--no-limiter` only sets the true peak.
 
 The master is limited to that loudness under a -1.5 dBTP true-peak ceiling, and the MP3 is checked to stay under -1 dBTP after encoding.
 
-Write the output next to the user's files or in their project, not inside `${CLAUDE_PLUGIN_ROOT}`, which is replaced on update.
+Write the output next to the user's files or in their project, not inside `${CLAUDE_PLUGIN_ROOT}`, which is replaced on update. For a long set, run the command in the background.
 
-To try the tool without any music, `PY -m automix demo -o /abs/path/out/demo/mix` (from the same folder) builds four synthetic tracks and mixes them.
-
-## 4. Report back
+## 5. Report back
 
 Read the printed tracklist (also written to `mix.tracklist.txt`) and tell the user:
 
 - where `mix.mp3`, `mix.wav`, `mix.cue` and `mix.json` are;
-- the tracklist with timestamps, each track's tempo change in %, and the key relation of every transition (`adjacent`, `relative`, `clash`, …);
+- the tracklist with timestamps, each track's tempo change in %, and the key relation of every transition (`adjacent`, `relative`, `clash`, …). If a key is marked as uncertain, say so and name the alternative it gives;
 - the **measured beat alignment** per transition (median over 4-bar parts). Within about ±5 ms is tight. Larger values mean the beat grid of that track is unreliable, so suggest checking it. If the tracklist names an "irregular passage", only part of the blend is off (often an intro effect that is not on the beat): mention it so the user listens to that spot;
 - the `Master:` line: loudness, true peak and the deepest limiter gain reduction. If a warning says the target was not reached, the tracks have sharp transients that more limiting would crush; say so;
-- every warning (for example a tempo change above 8 %, or a track too short for the transition);
+- every warning (for example a tempo change above 8 %, a tempo outside the expected range, or a track too short for the transition);
 - every sample with its time, type (loop or one-shot), tempo change and anchor;
 - the license note. It covers samples too: sample packs have their own licenses.
 
@@ -112,5 +122,5 @@ Then offer a video: the `dj-visuals` skill turns the mix (with its `mix.json`) i
 ## Limits to mention when relevant
 
 - The tool assumes constant tempo, 4/4 and a kick on the downbeat. Tracks with tempo changes, half-time intros or no kick on "1" can get a wrong grid.
-- Keys estimated from audio can confuse major/minor or relative keys, and can be wrong altogether, so prefer metadata keys. When a crate has no metadata keys and the order matters, say that the keys are estimates.
+- Keys estimated from audio are estimates. They were tested on synthetic tracks only, and major/minor or relative-key mix-ups happen, so prefer metadata keys. When the order matters and there is no metadata, say that the keys are estimates.
 - Mix points are chosen by phrase structure, not taste: it mixes out at the last 8-bar phrase that leaves room for the blend.

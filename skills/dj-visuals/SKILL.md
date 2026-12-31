@@ -1,6 +1,6 @@
 ---
 name: dj-visuals
-description: Make an audio-reactive video for a DJ mix - a YouTube video of the whole set (16:9), a vertical reel of the best drop (9:16) or a square clip - where the visuals react separately to kick, snare and hi-hats, each track has its own colour and its title appears when it starts. Use when the user wants a video, visualizer, reel, Instagram/TikTok clip or YouTube upload for a mix, especially one made with dj-automix. Works only on audio files the user provides.
+description: Make an audio-reactive video for a DJ mix - a YouTube video of the whole set (16:9), a vertical reel of the best drop (9:16) or a square clip - where the visuals react separately to kick, snare and hi-hats, each track has its own colour and its title appears once its blend is over. Use when the user wants a video, visualizer, reel, Instagram/TikTok clip or YouTube upload for a mix, especially one made with dj-automix. Works only on audio files the user provides.
 ---
 
 # DJ visuals
@@ -13,32 +13,34 @@ Render a video for a mix the user **already has as a file**, with the `visuals` 
 - The video carries the music. Before the user publishes it (YouTube, Instagram, TikTok), pass on the license note: every track in the mix needs a license that allows it. "Free download" usually means personal use only.
 - The look was checked on still frames, not by watching: tell the user to watch the result before posting.
 
-## 1. Set up (once)
+## The command
 
-The tool shares its Python environment with `dj-automix`. If that skill already set up `${CLAUDE_PLUGIN_DATA}/automix-venv`, only make sure Pillow is installed (step below). Otherwise create the venv. The commands differ by OS.
-
-**macOS and Linux:**
+One script runs everything, the same on Windows, macOS and Linux. It shares its Python environment with `dj-automix`. Below, `DJ` stands for:
 
 ```bash
-python3 -m venv "${CLAUDE_PLUGIN_DATA}/automix-venv" && "${CLAUDE_PLUGIN_DATA}/automix-venv/bin/python" -m pip install -q -r "${CLAUDE_PLUGIN_ROOT}/automix/requirements.txt"
+python3 "${CLAUDE_PLUGIN_ROOT}/automix/dj.py" --data "${CLAUDE_PLUGIN_DATA}"
 ```
 
-**Windows** (Git Bash, which Claude Code uses there):
+On Windows use `py -3` instead of `python3`, or `python` if `py` is missing. Python 3.11 or newer is needed (try `python3.13`, `python3.12` or `python3.11` if `python3` is older). Keep the quotes, because the folders can contain spaces.
+
+## 1. Check first, every session
 
 ```bash
-python -m venv "${CLAUDE_PLUGIN_DATA}/automix-venv" && "${CLAUDE_PLUGIN_DATA}/automix-venv/Scripts/python.exe" -m pip install -q -r "${CLAUDE_PLUGIN_ROOT}/automix/requirements.txt"
+DJ doctor
 ```
 
-Below, `PY` means `${CLAUDE_PLUGIN_DATA}/automix-venv/bin/python` (`.../Scripts/python.exe` on Windows). If the venv existed before this skill, run `PY -m pip install -q -r "${CLAUDE_PLUGIN_ROOT}/automix/requirements.txt"` once to add Pillow.
+It changes nothing and prints what to do under each `FIX` line.
 
-ffmpeg must be on PATH. Any recent build works here, rubberband is not needed for visuals.
+- **Python packages missing:** tell the user it will download about 500 MB of Python packages into the plugin's own data folder and take a few minutes, then run `DJ setup`.
+- **ffmpeg missing:** show the user the printed install command and ask before you run it. An ffmpeg without the rubberband filter is fine for videos, even if `doctor` says it is not ready to mix.
+- **No SoundCloud API keys:** not needed here. Do not ask for them.
+
+If the user has no mix yet and wants to see what this does, offer the demo: `DJ demo -o "/abs/path/out/demo"` builds and mixes four synthetic tracks, and `demo.mp3` with `demo.json` can then be rendered.
 
 ## 2. Render
 
-Run from the tool's folder so the `automix` package is importable:
-
 ```bash
-cd "${CLAUDE_PLUGIN_ROOT}/automix" && PY -m automix visuals /abs/path/mix.mp3 --mix-json /abs/path/mix.json -o /abs/path/out/set_youtube.mp4 --title "DJ NAME - JUMP UP SESSION" --stills 4
+DJ visuals "/abs/path/mix.mp3" --mix-json "/abs/path/mix.json" -o "/abs/path/out/set_youtube.mp4" --title "DJ NAME - JUMP UP SESSION" --stills 4
 ```
 
 Options:
