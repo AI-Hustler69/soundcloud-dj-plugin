@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import warnings
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -184,11 +185,11 @@ def test_auto_order_by_bpm_and_key(crate):
 def test_outputs_and_license_note(mix, tmp_path):
     files = write_outputs(mix, tmp_path / "mix", mp3=True)
     for key in ("wav", "mp3", "tracklist", "cue", "json"):
-        assert (tmp_path / files[key].split("/")[-1]).exists()
+        assert Path(files[key]).exists()
     text = tracklist(mix)
     assert "license: cc-by" in text
     assert "personal use only" in text
-    data = json.loads((tmp_path / "mix.json").read_text())
+    data = json.loads((tmp_path / "mix.json").read_text(encoding="utf-8"))
     assert data["bpm"] == pytest.approx(174.0)
     cue = cue_sheet(mix, "mix.mp3")
     assert cue.count("TRACK ") == 3 and 'FILE "mix.mp3" MP3' in cue
