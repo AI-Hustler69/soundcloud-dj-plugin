@@ -7,13 +7,26 @@
 import { USER_AGENT } from "../config.js";
 import type { TokenSource } from "./auth.js";
 import { retryDelaySeconds } from "./auth.js";
-import { AuthError, NotFoundError, RateLimitError, SoundCloudError, truncate, describeNetworkError } from "./errors.js";
+import {
+  AuthError,
+  describeNetworkError,
+  errorDetail,
+  NotFoundError,
+  RateLimitError,
+  readBody,
+  REQUEST_TIMEOUT_MS,
+  SERVER_TROUBLE_HINT,
+  SoundCloudError,
+} from "./errors.js";
 import type { FetchLike, SCCollection, SCPlaylist, SCTrack, SCUser } from "./types.js";
 import { API_HOST, assertApiUrl, parseApiResourceUrl, type ResourceType } from "./urls.js";
 
 export const API_BASE = `https://${API_HOST}`;
 /** Max page size accepted by the API. */
 export const MAX_PAGE_SIZE = 200;
+/** After a brand-new token is rejected too, do not request another one for this long. */
+const RENEW_PAUSE_MS = 5 * 60_000;
+const SERVER_ERROR_RETRY_MS = 1000;
 
 export interface ClientOptions {
   auth: TokenSource;
@@ -55,6 +68,7 @@ export class SoundCloudClient {
   private readonly now: () => number;
   private readonly maxRateLimitRetries: number;
   private readonly maxRetryWaitMs: number;
+  private renewPausedUntil = 0;
 
   constructor(opts: ClientOptions) {
     this.auth = opts.auth;
@@ -142,12 +156,17 @@ export class SoundCloudClient {
 
   private async getJson<T>(url: URL): Promise<T> {
     const res = await this.request(url);
-    return (await parseJson(res)) as T;
+    const data = await parseJson(res);
+    if (typeof data !== "object" || data === null) {
+      throw new SoundCloudError("SoundCloud returned an unexpected response. Try again in a moment.", res.status);
+    }
+    return data as T;
   }
 
   private async request(url: URL, init: RequestInit = {}): Promise<Response> {
     let authRetried = false;
     let rateLimitRetries = 0;
+    let serverErrorRetried = false;
 
     for (;;) {
       const token = await this.auth.getToken();
@@ -161,14 +180,26 @@ export class SoundCloudClient {
             Accept: "application/json; charset=utf-8",
             "User-Agent": USER_AGENT,
           },
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         });
       } catch (err) {
         throw new SoundCloudError(`Could not reach the SoundCloud API: ${describeNetworkError(err)}`);
       }
 
-      if (res.status === 401 && !authRetried) {
-        authRetried = true;
-        this.auth.invalidate();
+      if (res.status === 401) {
+        if (authRetried) {
+          // A new token did not help, so the token is not the problem. Token requests are
+          // limited (about 50 per 12 hours): do not spend one on every further call.
+          this.renewPausedUntil = this.now() + RENEW_PAUSE_MS;
+        } else if (this.now() >= this.renewPausedUntil) {
+          authRetried = true;
+          this.auth.invalidate();
+          continue;
+        }
+      }
+      if (res.status >= 500 && !serverErrorRetried) {
+        serverErrorRetried = true;
+        await this.sleep(SERVER_ERROR_RETRY_MS);
         continue;
       }
       if (res.status === 429) {
@@ -188,14 +219,17 @@ export class SoundCloudClient {
         return res;
       }
 
-      const text = truncate(await safeText(res));
       if (res.status === 401 || res.status === 403) {
-        throw new AuthError(`SoundCloud API refused the request (HTTP ${res.status}): ${text}`, res.status);
+        throw new AuthError(
+          `SoundCloud API refused the request (HTTP ${res.status})${await errorDetail(res)}. ` +
+            "Either this item is private or restricted, or your SoundCloud app is not active yet: check its status at https://soundcloud.com/you/apps and that your Artist Pro plan is current.",
+          res.status,
+        );
       }
       if (res.status === 404) {
         throw new NotFoundError(`Not found on SoundCloud (it may be private, deleted or region-blocked).`);
       }
-      throw new SoundCloudError(`SoundCloud API error (HTTP ${res.status}): ${text}`, res.status);
+      throw new SoundCloudError(`SoundCloud API error (HTTP ${res.status})${await errorDetail(res)}.${res.status >= 500 ? ` ${SERVER_TROUBLE_HINT}` : ""}`, res.status);
     }
   }
 }
@@ -245,19 +279,11 @@ function toResolved(
 }
 
 async function parseJson(res: Response): Promise<unknown> {
-  const text = await safeText(res);
-  if (text === "") return undefined;
+  const text = await readBody(res, "the SoundCloud API");
+  if (text.trim() === "") throw new SoundCloudError("SoundCloud returned an empty response. Try again in a moment.", res.status);
   try {
     return JSON.parse(text);
   } catch {
-    throw new SoundCloudError(`SoundCloud API returned invalid JSON (HTTP ${res.status}).`, res.status);
-  }
-}
-
-async function safeText(res: Response): Promise<string> {
-  try {
-    return await res.text();
-  } catch {
-    return "";
+    throw new SoundCloudError(`SoundCloud API returned an unreadable response (HTTP ${res.status}). Try again in a moment.`, res.status);
   }
 }

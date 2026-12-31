@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { ClientCredentialsAuth } from "../src/soundcloud/auth.js";
 import { SoundCloudClient } from "../src/soundcloud/client.js";
-import { AuthError, InputError, NotFoundError, RateLimitError, SoundCloudError } from "../src/soundcloud/errors.js";
+import { AuthError, describeNetworkError, InputError, NotFoundError, RateLimitError, SoundCloudError } from "../src/soundcloud/errors.js";
+import { OEmbedClient } from "../src/soundcloud/oembed.js";
 import { API, json, MockFetch, noSleep, TOKEN_URL, tokenResponse, track } from "./helpers.js";
 
 function setup(opts: { sleep?: (ms: number) => Promise<void> } = {}) {
@@ -65,6 +66,83 @@ describe("SoundCloudClient", () => {
     const { mock, client } = setup();
     mock.on("GET", `${API}/tracks/`, json({}, 401));
     await expect(client.getTrack("soundcloud:tracks:1")).rejects.toBeInstanceOf(AuthError);
+  });
+
+  it("does not spend a new token on every call when new tokens are rejected too", async () => {
+    let now = 1_000_000;
+    const mock = new MockFetch();
+    mock.on("POST", TOKEN_URL, () => tokenResponse("tok"));
+    mock.on("GET", `${API}/tracks/`, json({}, 401));
+    const auth = new ClientCredentialsAuth({ clientId: "id", clientSecret: "s", fetch: mock.fetch, now: () => now });
+    const client = new SoundCloudClient({ auth, fetch: mock.fetch, sleep: noSleep, now: () => now });
+    for (let i = 0; i < 4; i++) {
+      await expect(client.getTrack("soundcloud:tracks:1")).rejects.toThrow(/soundcloud\.com\/you\/apps/);
+    }
+    expect(mock.callsTo(TOKEN_URL)).toHaveLength(2);
+    now += 6 * 60_000;
+    await expect(client.getTrack("soundcloud:tracks:1")).rejects.toBeInstanceOf(AuthError);
+    expect(mock.callsTo(TOKEN_URL)).toHaveLength(3);
+  });
+
+  it("retries a 5xx once", async () => {
+    const { mock, client } = setup();
+    mock.on("GET", `${API}/tracks/`, new Response("<html>502</html>", { status: 502 }), 1);
+    mock.on("GET", `${API}/tracks/`, json(track({ id: 5 })));
+    await expect(client.getTrack("soundcloud:tracks:5")).resolves.toMatchObject({ urn: "soundcloud:tracks:5" });
+  });
+
+  it("says what to do about 403 and 5xx, without echoing HTML or empty JSON", async () => {
+    const { mock, client } = setup();
+    mock.on("GET", `${API}/tracks/soundcloud%3Atracks%3A403`, json({ code: 403, message: "", errors: [] }, 403));
+    mock.on("GET", `${API}/tracks/soundcloud%3Atracks%3A502`, new Response("<html>Bad Gateway</html>", { status: 502 }));
+    await expect(client.getTrack("soundcloud:tracks:403")).rejects.toThrow(/\(HTTP 403\)\. Either this item is private or restricted, or your SoundCloud app/);
+    await expect(client.getTrack("soundcloud:tracks:502")).rejects.toThrow(/\(HTTP 502\)\. SoundCloud is having problems right now\. Try again/);
+  });
+
+  it("gives every request a time limit and explains a timeout", async () => {
+    const mock = new MockFetch();
+    const signals: unknown[] = [];
+    mock.on("POST", TOKEN_URL, tokenResponse("tok"));
+    mock.on("GET", `${API}/tracks/`, () => {
+      throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    });
+    const fetch: typeof mock.fetch = (input, init) => {
+      signals.push(init?.signal);
+      return mock.fetch(input, init);
+    };
+    const auth = new ClientCredentialsAuth({ clientId: "id", clientSecret: "s", fetch });
+    const client = new SoundCloudClient({ auth, fetch, sleep: noSleep });
+    await expect(client.getTrack("soundcloud:tracks:1")).rejects.toThrow(/no answer within 20 seconds\. Check your internet connection/);
+    await new OEmbedClient({ fetch }).lookup("https://soundcloud.com/a/b").catch(() => {});
+    expect(signals).toEqual([expect.any(AbortSignal), expect.any(AbortSignal), expect.any(AbortSignal)]);
+  });
+
+  it("reports empty and cut-off responses plainly", async () => {
+    const { mock, client } = setup();
+    mock.on("GET", `${API}/tracks/soundcloud%3Atracks%3A1`, new Response("", { status: 200 }));
+    mock.on("GET", `${API}/tracks/soundcloud%3Atracks%3A2`, () => {
+      const body = new ReadableStream({
+        start(c) {
+          c.enqueue(new TextEncoder().encode('{"urn":'));
+          c.error(new TypeError("terminated"));
+        },
+      });
+      return new Response(body, { status: 200 });
+    });
+    mock.on("GET", `${API}/tracks/soundcloud%3Atracks%3A3`, new Response("null", { status: 200 }));
+    await expect(client.getTrack("soundcloud:tracks:1")).rejects.toThrow(/empty response\. Try again/);
+    await expect(client.getTrack("soundcloud:tracks:2")).rejects.toThrow(/Lost the connection to the SoundCloud API: terminated/);
+    await expect(client.getTrack("soundcloud:tracks:3")).rejects.toThrow(/unexpected response/);
+  });
+
+  it("finds the reason of a network failure behind nested causes", () => {
+    const refused = new TypeError("fetch failed", {
+      cause: Object.assign(new Error("Request was cancelled."), {
+        code: "UND_ERR_ABORTED",
+        cause: new Error("Proxy response (407) !== 200 when HTTP Tunneling"),
+      }),
+    });
+    expect(describeNetworkError(refused)).toMatch(/Proxy response \(407\).*check the user name and password in HTTPS_PROXY/);
   });
 
   it("waits for Retry-After on 429 and retries", async () => {
