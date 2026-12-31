@@ -218,3 +218,31 @@ def test_demo_names_the_next_step_and_keeps_json_on_stdout(wavs, stubbed, monkey
     assert files["mp3"].endswith("mix.mp3")
     last = err.strip().splitlines()[-1]
     assert last.startswith("Next:") and f'visuals "{files["mp3"]}" --mix-json "{files["json"]}"' in last
+
+
+# ---------------------------------------------------------------- mistakes found by a newcomer test
+
+def test_a_folder_instead_of_files_is_explained(wavs, capsys):
+    _fails(capsys, ["mix", "--files", wavs, "-o", wavs / "m"], "is a folder", "List the audio files in it")
+    _fails(capsys, ["visuals", wavs, "-o", wavs / "v.mp4"], "is a folder")
+
+
+def test_backslashes_that_form_valid_escapes_are_explained(wavs, capsys):
+    crate = _crate(wavs, r'[{"path": "D:\new\track.mp3"}]')  # valid JSON: \n and \t are control characters
+    _fails(capsys, ["mix", "--crate", crate, "-o", wavs / "m"], "write Windows paths with /")
+
+
+def test_output_names(wavs, capsys):
+    one = wavs / "one.wav"
+    _fails(capsys, ["mix", "--files", one, "-o", wavs], "is a folder", "Give the mix a name")
+    _fails(capsys, ["mix", "--files", one, "-o", f"{wavs / 'new'}/"], "is a folder")
+    _fails(capsys, ["visuals", one, "-o", wavs / "video"], "ends in .mp4")
+
+
+def test_a_wrong_ffmpeg_variable_is_named(monkeypatch):
+    from automix import ffmpeg
+
+    monkeypatch.setenv("AUTOMIX_FFMPEG", "/wrong/ffmpeg")
+    assert "AUTOMIX_FFMPEG points to /wrong/ffmpeg" in ffmpeg.not_found_text()
+    monkeypatch.delenv("AUTOMIX_FFMPEG")
+    assert ffmpeg.not_found_text() == "ffmpeg was not found"

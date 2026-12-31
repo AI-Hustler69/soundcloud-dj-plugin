@@ -66,10 +66,12 @@ Options:
 - `--bpm-range 120 135` says which tempos to expect. The default is 160–190 (drum & bass). A track with a clear beat outside the default range is measured at its own tempo, with a warning.
 - `--clash-bars 8` gives transitions between clashing keys a shorter blend.
 - `--lufs -9` sets the master loudness (default -9 LUFS); `--no-limiter` turns the limiter off and only sets the true peak to -1.5 dBTP.
+- `--no-mp3` writes only the WAV.
+- `--data DIR`, before the command (`dj.py --data DIR mix ...`), keeps the Python environment in another folder. The plugin's skills use it.
 
 The master: every track is levelled by integrated loudness (ITU-R BS.1770) before blending, the mix is
 brought to the loudness target with a look-ahead true-peak limiter (ceiling -1.5 dBTP, at most 12 dB of
-gain reduction; the tracklist warns if the target needs more), and the MP3 is decoded and measured after
+gain reduction; the tracklist warns if the result ends more than 0.5 LU below the target), and the MP3 is decoded and measured after
 encoding and re-encoded quieter if it would go over -1 dBTP.
 
 To inspect tracks without mixing:
@@ -104,7 +106,7 @@ Put samples on top of the mix (horns, vocal shots, impacts, percussion loops, ri
 - `"align": "end"` makes the sample *finish* at the anchor, which suits risers into a drop.
 
 **Loop or one-shot:** this is detected automatically. Force it with `"kind": "loop"` or `"kind": "oneshot"`.
-- **Loops:** a file whose length is within 6 % of 1/2/4/8/16 bars at the mix tempo (half- or double-time loops included). It is time-stretched to the mix tempo and repeated for `bars` bars (default: one pass). `loop_bars` overrides the detected loop length. Loops should start exactly on their first downbeat, as most sample-pack loops do.
+- **Loops:** a file whose length is within 6 % of 1/2/4/8/16 bars at the mix tempo (half- or double-time loops included). A file under 1.5 s, such as a 1-bar loop above 160 BPM, counts as a loop only if you give `bars`, `loop_bars` or `"kind": "loop"`. It is time-stretched to the mix tempo and repeated for `bars` bars (default: one pass). `loop_bars` overrides the detected loop length. Loops should start exactly on their first downbeat, as most sample-pack loops do.
 - **One-shots:** everything else, played at the original tempo. The sound's attack (not the start of the file) lands on the beat, so a little silence before the hit is fine.
 
 **Level:** `gain_db` sets it (default −3 dB). Samples are summed before the master limiter.

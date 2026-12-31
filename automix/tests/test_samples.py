@@ -176,3 +176,19 @@ def test_a_sample_outside_the_mix_is_left_out_with_a_warning(tmp_path, at, align
     assert len(warned) == 1
     import re
     assert re.search(say, warned[0]) and "left out" in warned[0]
+
+
+def test_a_one_bar_loop_at_drum_and_bass_tempo(tmp_path):
+    one_bar = synth_loop(BPM, 1)  # 1.38 s: short enough to be a hit, so "bars" decides
+    assert classify(one_bar[:, None], BPM)[0] == "oneshot"
+    p = _wav(tmp_path, "perc", one_bar)
+    _, placed = _render([SampleInput(path=p, title="Perc", at={"track": 1}, bars=8)])
+    assert placed[0].kind == "loop" and placed[0].end - placed[0].start == pytest.approx(8 * BAR, abs=0.01)
+
+
+def test_bars_for_a_sample_that_is_no_loop_gives_a_warning(tmp_path):
+    p = _wav(tmp_path, "hit", synth_oneshot(0.8))
+    warnings = []
+    _, placed = render_samples(np.zeros((int(30 * SR), 2)), [SampleInput(path=p, title="Hit", at={"track": 1}, bars=8)],
+                               BPM, TRACKS, TRANSITIONS, warnings)
+    assert placed[0].kind == "oneshot" and "played once" in warnings[0]

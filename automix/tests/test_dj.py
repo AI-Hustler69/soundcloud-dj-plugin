@@ -33,7 +33,7 @@ def _machine(monkeypatch, packages=None, ffmpeg=("/bin/ffmpeg", True), node=(22,
     monkeypatch.setattr(dj, "_packages_problem", lambda py: packages)
     monkeypatch.setattr(dj, "_node_version", lambda: node)
     monkeypatch.setattr(dj, "_load_ffmpeg_helper",
-                        lambda: SimpleNamespace(find_ffmpeg=lambda: ffmpeg, install_hint=lambda *a: "INSTALL HINT"))
+                        lambda: SimpleNamespace(not_found_text=lambda: "ffmpeg was not found", find_ffmpeg=lambda: ffmpeg, install_hint=lambda *a: "INSTALL HINT"))
 
 
 # ---------------------------------------------------------------- where the environment is
@@ -67,10 +67,20 @@ def test_commands_run_inside_the_environment(tmp_path, monkeypatch):
         seen.update(cmd=cmd, env=env)
         return SimpleNamespace(returncode=2)
 
+    monkeypatch.setattr(dj, "_packages_problem", lambda py: None)
     monkeypatch.setattr(dj.subprocess, "run", run)
     assert dj.main(["--data", str(tmp_path), "mix", "--crate", "my crate.json"]) == 2  # automix's exit code is kept
     assert seen["cmd"] == [str(py), "-m", "automix", "mix", "--crate", "my crate.json"]
     assert seen["env"]["PYTHONPATH"].startswith(str(dj.HERE))
+
+
+def test_an_interrupted_setup_is_named(tmp_path, monkeypatch, capsys):
+    py = dj.env_python(dj.env_dir(str(tmp_path)))
+    py.parent.mkdir(parents=True)
+    py.touch()
+    monkeypatch.setattr(dj, "_packages_problem", lambda py: "No module named 'librosa'")
+    assert dj.main(["--data", str(tmp_path), "demo"]) == 1
+    assert "'setup' again" in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------- doctor

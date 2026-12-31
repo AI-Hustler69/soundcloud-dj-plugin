@@ -54,7 +54,7 @@ def tracklist(result: MixResult) -> str:
             lines.append(f"   {ts(s.start)}–{ts(s.end)}  {s.title}: {what}, {s.gain_db:+.0f} dB, at {s.anchor}{extra}")
     m = result.master
     if m is not None:
-        how = (f"limited to {m.target_lufs:g} LUFS (deepest gain reduction {m.max_reduction_db:.1f} dB)"
+        how = (f"target {m.target_lufs:g} LUFS (deepest gain reduction {m.max_reduction_db:.1f} dB)"
                if m.target_lufs is not None else "no limiter")
         lines += ["", f"Master: {m.lufs:.1f} LUFS, true peak {m.true_peak_db:.1f} dBTP, {how}."]
     if result.warnings:

@@ -99,7 +99,7 @@ def doctor(env: Path) -> int:
     exe, rubberband = ff.find_ffmpeg()
     if exe is None:
         mix_ok = video_ok = False
-        rows.append(("FIX", "ffmpeg was not found", ff.install_hint()))
+        rows.append(("FIX", ff.not_found_text(), ff.install_hint()))
     elif not rubberband:
         mix_ok = False
         rows.append(("FIX", f"ffmpeg at {exe} has no rubberband filter (videos work, mixing does not)", ff.install_hint()))
@@ -173,6 +173,11 @@ def main(argv: list[str]) -> int:
     py = env_python(env)
     if not py.exists():
         print("The Python environment is missing. Run this script with 'setup' first, then again with your command.", file=sys.stderr)
+        return 1
+    problem = _packages_problem(py)  # for example after an interrupted setup
+    if problem:
+        print(f"The Python packages are not completely installed ({problem}). Run this script with 'setup' again, "
+              "then your command.", file=sys.stderr)
         return 1
     environ = dict(os.environ)
     environ["PYTHONPATH"] = os.pathsep.join(p for p in (str(HERE), environ.get("PYTHONPATH", "")) if p)

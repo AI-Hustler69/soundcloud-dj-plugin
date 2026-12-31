@@ -96,12 +96,14 @@ def _onset_index(audio: np.ndarray) -> int:
     return int(idx[0]) if len(idx) else 0
 
 
-def classify(audio: np.ndarray, mix_bpm: float, kind: str = "auto", loop_bars: int | None = None) -> tuple[str, int | None, float]:
+def classify(audio: np.ndarray, mix_bpm: float, kind: str = "auto", loop_bars: int | None = None,
+             asked: bool = False) -> tuple[str, int | None, float]:
     """Return (kind, loop_bars, loop_bpm).
 
     A loop is a file whose length, at the mix tempo, is close to 1/2/4/8/16 bars
     (within MAX_LOOP_STRETCH). Its own tempo then follows from that length exactly,
-    which is more reliable than beat tracking on a short clip.
+    which is more reliable than beat tracking on a short clip. Under 1.5 s a hit can have that
+    length by chance, so a short file counts only when the user ``asked`` for a number of bars.
     """
     dur = len(audio) / SR
     if kind == "oneshot" or dur <= 0:
@@ -110,7 +112,7 @@ def classify(audio: np.ndarray, mix_bpm: float, kind: str = "auto", loop_bars: i
     candidates = [loop_bars] if loop_bars else list(LOOP_BARS)
     n = min(candidates, key=lambda c: abs(np.log(bars_at_mix / c)))
     dev = abs(bars_at_mix / n - 1)
-    if kind == "loop" or (dur >= 1.5 and dev <= MAX_LOOP_STRETCH):
+    if kind == "loop" or ((dur >= 1.5 or asked or loop_bars) and dev <= MAX_LOOP_STRETCH):
         return "loop", int(n), 240.0 * n / dur
     return "oneshot", None, 0.0
 
@@ -167,7 +169,7 @@ def render_samples(mix: np.ndarray, samples: list[SampleInput], mix_bpm: float, 
     for s in samples:
         notes: list[str] = []
         audio = load_stereo(s.path)
-        kind, loop_bars, loop_bpm = classify(audio, mix_bpm, s.kind, s.loop_bars)
+        kind, loop_bars, loop_bpm = classify(audio, mix_bpm, s.kind, s.loop_bars, asked=bool(s.bars))
         t, anchor = resolve_anchor(s.at, tracks, transitions, bar)
         if "time" in s.at and s.snap:
             t2 = snap_to_downbeat(t, tracks, bar)
@@ -198,6 +200,9 @@ def render_samples(mix: np.ndarray, samples: list[SampleInput], mix_bpm: float, 
             offset = 0
         else:
             body = audio.astype(np.float64)
+            if (s.bars or s.loop_bars) and s.kind != "oneshot" and warnings is not None:
+                warnings.append(f"sample {s.title}: its length is not close to a whole number of bars, so it is played once "
+                                'instead of repeating. If it is a loop, set "kind": "loop" and its length in "loop_bars".')
             onset = _onset_index(body)
             if s.align == "end":
                 start = t - len(body) / SR

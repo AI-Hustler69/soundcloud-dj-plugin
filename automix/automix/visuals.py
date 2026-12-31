@@ -692,6 +692,10 @@ def render_visuals(audio_path: str, out: str, fmt: str = "youtube", mix_json: st
         raise AutomixError("The video would overwrite the audio file. Choose another name with -o.")
     if target.is_dir():
         raise AutomixError(f"{target} is a folder. Give the video a file name with -o, for example {target / 'video.mp4'}.")
+    if Path(audio_path).is_dir():
+        raise AutomixError(f"{audio_path} is a folder. Give the audio file of the mix.")
+    if not target.suffix:
+        raise AutomixError(f"The video needs a name that ends in .mp4, for example {target}.mp4")
     (ow, oh), (w, h) = FORMATS[fmt]
     plan = load_plan(mix_json, palette)
     feats = analyse(decode(audio_path), fps)

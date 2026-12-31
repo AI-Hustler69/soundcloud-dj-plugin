@@ -50,6 +50,9 @@ def _load_crate(path: str) -> tuple[list[dict], list[dict]]:
         for n, it in enumerate(items, 1):
             if not isinstance(it, dict) or not isinstance(it.get("path"), str) or not it["path"].strip():
                 raise AutomixError(f'{what} {n} in the crate file needs a "path", like {{"path": "C:/Music/one.mp3"}}.')
+            if any(ord(c) < 32 for c in it["path"]):  # "D:\new\track.mp3" is valid JSON, but \n and \t are not letters
+                raise AutomixError(f"{what} {n} in the crate file: the path is garbled by backslashes. "
+                                   "In a JSON file, write Windows paths with / or with doubled \\\\.")
             p = expand_home(it["path"])
             it["path"] = str(p if p.is_absolute() else crate.parent / p)
             it["title"] = str(it.get("title") or p.stem)
@@ -91,6 +94,9 @@ def _check_fields(who: str, it: dict, what: str) -> None:
 
 
 def _check_files(paths: list[str]) -> None:
+    for p in paths:
+        if Path(p).is_dir():
+            raise AutomixError(f"{Path(p).absolute()} is a folder. List the audio files in it, in play order.")
     missing = [str(Path(p).absolute()) for p in paths if not Path(p).is_file()]
     if missing:
         raise AutomixError("these files were not found: " + ", ".join(missing) if len(missing) > 1
@@ -115,6 +121,8 @@ def _check_mix_options(args) -> None:
 
 def _check_output(out: str, mp3: bool, inputs: list[str]) -> None:
     """The result must not replace a file it is made from, and its folder must exist or be creatable."""
+    if out.endswith(("/", os.sep)) or expand_home(out).is_dir():
+        raise AutomixError(f"{out} is a folder. Give the mix a name with -o, for example {expand_home(out) / 'mix'}")
     paths = list(output_paths(out, mp3).values())
     bad = [c for c in '<>:"|?*' if c in paths[0].name]
     if sys.platform == "win32" and bad:  # a colon would even hide the mix inside another file, without an error
@@ -193,7 +201,7 @@ def _run(argv: list[str] | None = None) -> int:
                              header=args.title, stills=args.stills, workers=args.workers, preset=args.preset,
                              progress=_print_progress)
         print(json.dumps({"video": res.path, "start": res.start, "duration": res.duration, "size": res.size,
-                          "frames": res.frames, "stills": res.stills}, indent=2))
+                          "frames": res.frames, "stills": res.stills}, indent=2, ensure_ascii=False))
         return 0
 
     if args.cmd == "analyze":
@@ -247,7 +255,7 @@ def _run(argv: list[str] | None = None) -> int:
     except (OSError, sf.SoundFileError) as e:
         raise AutomixError(f"the mix could not be written ({e}). Is the disk full, or one of the files open in a player?") from e
     print(tracklist(result))
-    print(json.dumps(files, indent=2), flush=True)
+    print(json.dumps(files, indent=2, ensure_ascii=False), flush=True)
     if args.cmd == "demo":
         video = str(Path(files["wav"]).with_suffix(".mp4"))
         print(f'Next: listen to {files["mp3"]}, or make a video of it with the visuals command: '

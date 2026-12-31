@@ -59,11 +59,19 @@ def find_ffmpeg() -> tuple[str | None, bool]:
     return None, False
 
 
+def not_found_text() -> str:
+    explicit = os.environ.get("AUTOMIX_FFMPEG", "").strip()
+    if explicit:
+        return (f"The variable AUTOMIX_FFMPEG points to {explicit}, which does not work: "
+                "correct it, or remove it to use an installed ffmpeg")
+    return "ffmpeg was not found"
+
+
 def ffmpeg_exe(rubberband: bool = False) -> str:
     """Path of ffmpeg, or an AutomixError that says how to install it."""
     exe, has_rb = find_ffmpeg()
     if exe is None:
-        raise AutomixError(f"ffmpeg was not found. {install_hint(rubberband)}")
+        raise AutomixError(f"{not_found_text()}. {install_hint(rubberband)}")
     if rubberband and not has_rb:
         raise AutomixError(f"ffmpeg at {exe} was built without the rubberband filter, which mixing needs. {install_hint()}")
     return exe
