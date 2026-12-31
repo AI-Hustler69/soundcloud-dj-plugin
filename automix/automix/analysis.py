@@ -142,13 +142,23 @@ def _low_envelope(y: np.ndarray, sr: int) -> np.ndarray:
 
 
 FINE_HOP = 32  # ~0.7 ms at 44.1 kHz
+FLUX_PART = 1 << 14  # frames of the fine spectrogram computed at once
 FLUX_LAG = 0.003  # seconds
 
 
 def transient_envelope(y: np.ndarray, sr: int) -> np.ndarray:
     """Broadband spectral flux at ~0.7 ms resolution: sharp at kick and snare transients,
     unaffected by sustained (even heavily distorted) bass."""
-    return librosa.onset.onset_strength(y=y, sr=sr, hop_length=FINE_HOP, n_fft=1024, center=True)
+    # Same as onset_strength(y=y, ...), but the spectrogram is made in parts: 1400 frames a second
+    # would take gigabytes for a whole track.
+    n_fft = 1024
+    y = np.pad(y, n_fft // 2)
+    n = 1 + (len(y) - n_fft) // FINE_HOP
+    mel = np.concatenate([
+        librosa.feature.melspectrogram(y=y[i * FINE_HOP : (min(n, i + FLUX_PART) - 1) * FINE_HOP + n_fft],
+                                       sr=sr, hop_length=FINE_HOP, n_fft=n_fft, center=False)
+        for i in range(0, n, FLUX_PART)], axis=1)
+    return librosa.onset.onset_strength(S=librosa.power_to_db(mel), sr=sr, hop_length=FINE_HOP, n_fft=n_fft, center=True)
 
 
 def _fine_phase(y: np.ndarray, sr: int, grid0: float, period: float, window: float = 0.02) -> float:
