@@ -1,31 +1,67 @@
-# SoundCloud DJ Crate: Claude Code plugin and MCP server for free-download DJ sets
+# SoundCloud DJ Crate
 
-A **Claude Code plugin** and **MCP (Model Context Protocol) server** for the official **SoundCloud API**. It finds tracks that **their artists made free to download**, checks each track's **license** (Creative Commons or all rights reserved), and builds a **DJ crate ordered by BPM and Camelot key** for harmonic mixing. It works for any genre on SoundCloud: drum & bass and neurofunk, techno, house, dubstep, lo-fi and more.
+[![CI](https://github.com/AI-Hustler69/soundcloud-dj-plugin/actions/workflows/ci.yml/badge.svg)](https://github.com/AI-Hustler69/soundcloud-dj-plugin/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**Features**
+A Claude Code plugin for DJs. It finds SoundCloud tracks whose artists allow downloads, orders them by BPM and key, beat-matches **your own files** into one mix, and renders a video of it.
 
-- Search SoundCloud by text, genre and **BPM range**, keeping only tracks with **artist-enabled free downloads**.
-- Get **BPM, musical key with Camelot code, duration and license** for each track, plus a plain-language verdict on whether it is likely OK in a public mix.
-- Check a **SoundCloud playlist or label set** to see which tracks can be downloaded.
-- Flag "free download" links that go through **download gates** (Hypeddit, ToneDen). They are reported, never bypassed.
-- A **DJ set builder skill** (`dj-crate`) that orders tracks by tempo and **harmonic mixing** rules (Camelot wheel) and suggests transitions.
-- An **automix skill** (`dj-automix`, prototype) that beat-matches the tracks you downloaded into one continuous mix with phrase-aligned, bass-swap transitions, optionally layers **samples** (loops synced to the tempo, horns, vocal shots, risers) on the beat grid, and writes a tracklist and cue sheet.
-- Works in **Claude Code**, **Claude Desktop**, **OpenAI Codex** and any other MCP client. A limited mode works without API keys.
+![A prompt, the tracklist of the finished mix, and the video, all from the built-in demo](assets/demo.gif)
 
-**Quick install** (Claude Code):
+**Install** (in Claude Code, then restart it):
 
 ```text
 /plugin marketplace add AI-Hustler69/soundcloud-dj-plugin
 /plugin install soundcloud-dj@soundcloud-dj-tools
 ```
 
-The plugin has three parts:
+**First prompt:**
 
-- **MCP server (connector)** `soundcloud`: four read-only tools (`search_tracks`, `get_track`, `get_playlist`, `resolve_url`) on top of the **official SoundCloud API**.
-- **Skill** `dj-crate`: a workflow that tells Claude how to find candidates, check download flags and licenses, order the tracks by BPM and Camelot key, and present the set with links and license notes.
-- **Skill** `dj-automix` (prototype): runs the bundled Python tool [`automix/`](automix/README.md) on **local files you already have** and renders a beat-matched mix. It never downloads anything.
+```text
+Run the automix demo and make a 20-second video of it.
+```
 
-> Not affiliated with or endorsed by SoundCloud. You need **your own SoundCloud API credentials** and you must follow SoundCloud's terms (see [What this plugin does not do](#what-this-plugin-does-not-do)).
+**The demo, mixing and videos work without API keys.** Only searching SoundCloud needs your own keys:
+
+| | Without keys | With [your SoundCloud API keys](#soundcloud-api-keys) |
+|---|---|---|
+| Demo mix from synthetic tracks | yes | yes |
+| Mix your own audio files (`dj-automix`) | yes | yes |
+| Video of a mix (`dj-visuals`) | yes | yes |
+| Title and artist of a public track link | yes | yes |
+| Search, playlists, BPM, key, license, download status (`dj-crate`) | no | yes |
+
+It never downloads, records or rips audio, and never bypasses download gates. "Free download" on SoundCloud usually means **personal use only**. Not affiliated with or endorsed by SoundCloud.
+
+## What you need
+
+- [Claude Code](https://code.claude.com) and [Node.js](https://nodejs.org) 20 or newer.
+- For mixing and videos: Python 3.11 or newer, and ffmpeg. Claude checks both on first use and tells you what is missing. The Python packages take about 500 MB and a few minutes the first time.
+
+| System | ffmpeg |
+|---|---|
+| macOS | `brew install ffmpeg-full` (the plain `ffmpeg` formula lacks the `rubberband` filter that mixing needs) |
+| Windows | `winget install Gyan.FFmpeg` |
+| Debian, Ubuntu | `sudo apt install ffmpeg` |
+
+You can run the same check yourself from a clone of this repository: `python3 automix/dj.py doctor` (`py -3 automix/dj.py doctor` on Windows).
+
+## What to ask for
+
+- "Mix these files into one set: ~/Music/a.mp3, ~/Music/b.mp3, ~/Music/c.mp3."
+- "Mix the folder ~/Music/house at 124 BPM with 32-bar blends, and put my horn sample on every transition."
+- "Make a 30-second reel from the best drop, title 'DJ NAME'."
+- "Build me a 60-minute melodic techno warm-up crate, 120–124 BPM, only free downloads." (needs API keys)
+- "Which tracks in this playlist can I download, and under what license?" (needs API keys)
+
+The plugin has four parts:
+
+| Part | What it does |
+|---|---|
+| `dj-automix` skill (prototype) | Beat-matches local files into one mix: one tempo, phrase-aligned transitions with a bass swap, optional samples on the grid, a loudness-targeted master, a tracklist and a cue sheet. |
+| `dj-visuals` skill | Renders an audio-reactive video of a mix: 16:9, a 9:16 reel or a square. Kick, snare and hats each move something, and each title appears once its blend is over. No AI-generated images. |
+| `dj-crate` skill | Finds candidates, checks download flags and licenses, orders the set by BPM and Camelot key and suggests transitions. |
+| `soundcloud` MCP server | Four read-only tools on the official SoundCloud API, for Claude Code and [other MCP clients](#other-mcp-clients). |
+
+The mixing and video tools, all their options and their limits are described in [`automix/README.md`](automix/README.md). Mixes are checked by measurement, not by ear, so **listen before you publish**.
 
 ## What this plugin does not do
 
@@ -39,66 +75,54 @@ These limits are deliberate and are enforced in code and tests:
 
 You are responsible for using the SoundCloud API under the [SoundCloud API Terms of Use](https://developers.soundcloud.com/docs/api/terms-of-use) and the [SoundCloud Terms of Use](https://soundcloud.com/terms-of-use). Don't share your credentials, and credit artists.
 
-## Requirements
+**Privacy:** no telemetry and no servers of its own; your audio never leaves your computer. See [PRIVACY.md](PRIVACY.md).
 
-- [Claude Code](https://code.claude.com) or any other MCP client
-- Node.js **20 or newer**
-- **For full functionality:** your own SoundCloud API app (client ID and client secret). Without one, the server runs in a [limited mode](#limited-mode-without-api-keys).
+## SoundCloud API keys
 
-## Get SoundCloud API credentials
+**Read this before you pay for anything.** Searching SoundCloud needs an API app registered in your own name, and it may not be possible for you:
 
-As of November 2026, according to SoundCloud's developer docs and [`soundcloud/api`](https://github.com/soundcloud/api):
+- **Artist Pro.** SoundCloud only lets accounts with an active Artist Pro subscription register API apps, one app per person.
+- **DJ apps need approval.** In SoundCloud's API repository, a contributor answering for the team wrote that they "usually can't allow new DJ applications" easily ([#629](https://github.com/soundcloud/api/issues/629)); in [#634](https://github.com/soundcloud/api/issues/634) they described the concern as mixing and derivative works, and saw no problem with a read-only title and artist tool. Describe truthfully what you want to do, for example read-only search of track metadata for planning sets, with no streaming, mixing or downloading through the API. Ask SoundCloud before you subscribe.
+- **AI.** The [API Terms of Use](https://developers.soundcloud.com/docs/api/terms-of-use) appear to restrict using content from the API as input to AI technology. This plugin passes track metadata (titles, BPM, keys, licenses) to the AI app you use. Whether the clause covers that has not been confirmed with SoundCloud. Read the current terms and decide for yourself.
 
-1. **You need a SoundCloud Artist Pro subscription.** SoundCloud only lets accounts with an active Artist Pro plan register API apps, and has said it will keep checking that the plan is still active.
-2. Sign in and open **[soundcloud.com/you/apps](https://soundcloud.com/you/apps)**. Alternatively, use SoundCloud's official [API credentials CLI](https://github.com/soundcloud/api#readme). Register an app with a name and a short description, such as "personal DJ crate tool".
-3. Copy the **Client ID** and **Client Secret**.
+If you have an app:
 
-Things to know:
+1. Open [soundcloud.com/you/apps](https://soundcloud.com/you/apps) and copy the **Client ID** and **Client Secret**.
+2. Set them as environment variables. Never paste them into the chat or commit them.
 
-- SoundCloud currently allows **one app per person**.
-- New self-registered apps may run on **lower limits until SoundCloud reviews them manually**. Some developers report `invalid_client` errors on brand-new apps. If that happens, contact SoundCloud support through the help center.
-- SoundCloud may **revoke apps that stay unused** for a long time.
-- The server uses the **Client Credentials** flow: tokens come from `https://secure.soundcloud.com/oauth/token` and are cached for about an hour. SoundCloud limits how many tokens an app may request (about 50 per 12 hours), so the server reuses its token and doesn't ask for a new one on every call.
+   **macOS and Linux:** add these lines to `~/.zshrc` or `~/.bashrc`:
 
-### Keep the credentials out of git
+   ```bash
+   export SOUNDCLOUD_CLIENT_ID="your-client-id"
+   export SOUNDCLOUD_CLIENT_SECRET="your-client-secret"
+   ```
 
-Set them as environment variables only:
+   **Windows:** open *Edit environment variables for your account* from the Start menu and add `SOUNDCLOUD_CLIENT_ID` and `SOUNDCLOUD_CLIENT_SECRET`.
 
-```bash
-export SOUNDCLOUD_CLIENT_ID="your-client-id"
-export SOUNDCLOUD_CLIENT_SECRET="your-client-secret"
-```
+3. Open a **new** terminal and start Claude Code from it. Run `/mcp` to check that the `soundcloud` server is connected, then ask "Find free-download drum & bass tracks around 174 BPM".
 
-Put these lines in your shell profile, for example `~/.zshrc` or `~/.bashrc`, so they are set before you start Claude Code. [`.env.example`](.env.example) lists the variables. `.env` files are git-ignored, so never commit a filled-in copy.
+Good to know: new apps may run on lower limits until SoundCloud reviews them, some developers report `invalid_client` errors on brand-new apps, and SoundCloud may revoke apps that stay unused. The server uses the Client Credentials flow and reuses its token for about an hour, because SoundCloud limits how many tokens an app may request.
 
-## Install
+## "Free download" does not mean free to use in public
 
-### As a Claude Code plugin (recommended)
+A free download on SoundCloud usually only lets **you** have the file for **personal use**. Before you publish, stream or monetise a mix (SoundCloud, Mixcloud, YouTube, Twitch, a paid gig):
 
-The repository is also a plugin marketplace. In Claude Code:
+- check each track's license and description;
+- `all-rights-reserved`: get the artist's permission, or rely on a platform licence;
+- CC **NC** (NonCommercial): no monetised or commercial use;
+- CC **ND** (NoDerivatives): a mix may count as an adaptation, so ask the artist;
+- CC BY / no-rights-reserved: generally fine with credit;
+- CC BY-SA: allowed with credit, but a mix that adapts the track must itself be shared under BY-SA, which is not possible if the same mix contains all-rights-reserved tracks.
 
-```text
-/plugin marketplace add AI-Hustler69/soundcloud-dj-plugin
-/plugin install soundcloud-dj@soundcloud-dj-tools
-```
+The server's `license.public_mix` field is a hint, not legal advice.
 
-Or from your shell:
+## Other MCP clients
 
-```bash
-claude plugin marketplace add AI-Hustler69/soundcloud-dj-plugin
-```
+The MCP server also works in Claude Desktop, OpenAI Codex and other MCP clients. The mixing and video tools can be [run by hand](automix/README.md).
 
-```bash
-claude plugin install soundcloud-dj@soundcloud-dj-tools
-```
+### Any client
 
-Restart Claude Code, or run `/reload-plugins`. Then run `/mcp` and check that the `soundcloud` server is connected.
-
-The plugin starts the server with `node ${CLAUDE_PLUGIN_ROOT}/dist/server.js`. `dist/server.js` is a self-contained bundle committed to the repo, so no `npm install` is needed. The server reads `SOUNDCLOUD_CLIENT_ID` and `SOUNDCLOUD_CLIENT_SECRET` from the environment Claude Code was started with.
-
-### As a standalone MCP server
-
-To use the server in another MCP client, or in Claude Code without the plugin, run the bundle directly:
+`dist/server.js` is a self-contained bundle, so no `npm install` is needed:
 
 ```bash
 git clone https://github.com/AI-Hustler69/soundcloud-dj-plugin.git soundcloud-dj
@@ -129,7 +153,7 @@ Other clients, such as Claude Desktop, take a `claude_desktop_config.json` entry
 
 The package is also ready to publish on npm as `soundcloud-dj-mcp`. Once it is published, you can use `"command": "npx", "args": ["-y", "soundcloud-dj-mcp"]` instead of a local path.
 
-### With OpenAI Codex
+### OpenAI Codex
 
 The MCP server and the `dj-crate` skill also work in [OpenAI Codex](https://developers.openai.com/codex) (CLI and IDE extension). Codex has no equivalent of the one-command Claude plugin install, so add both parts by hand:
 
@@ -193,7 +217,9 @@ All tools are read-only and return JSON.
 | `include_unknown_bpm` | boolean | `false` | With a BPM range, keep tracks that have no BPM. SoundCloud has BPM data for only some tracks. |
 | `limit` | integer | `20` | 1–50. |
 
-The tool scans at most 5 result pages of 200 tracks. It returns `results`, filter `stats` (scanned, kept, and how many were dropped and why), `more_available`, `notes` and a `license_reminder`.
+The tool scans at most 5 result pages of 200 tracks. It returns `results`, filter `stats` (scanned, kept, and how many were dropped and why), `more_available`, `notes` and a `license_reminder`. If a later page fails, for example because of a rate limit, you get the tracks found so far and a note.
+
+Lists use short rows: `license` is a code explained once in `license_legend`, and notes about links are in `purchase_legend`. Use `get_track` for the full details of one track.
 
 ### `get_track`
 
@@ -209,73 +235,26 @@ Input: `track`, which can be a public URL, a numeric id or a URN such as `soundc
 
 ### `get_playlist`
 
-Input: `playlist` (a URL, id or URN), `downloadable_only` (default `false`) and `max_tracks` (default 200, maximum 500). It goes through every page of the playlist and returns the per-track status (including `access`; blocked tracks are listed, not hidden) plus a summary: how many tracks are downloadable, have a free link, are gated, are not downloadable or are `blocked`; how many listed tracks the API did not return at all (`unavailable`, e.g. private or deleted); and `truncated`, which is true only when `max_tracks` cut the list short.
+Input: `playlist` (a URL, id or URN), `downloadable_only` (default `false`), `max_tracks` (default 100, maximum 500) and `offset` (default 0) to continue a long playlist. It returns short rows as in `search_tracks`, with blocked tracks listed rather than hidden, and a summary of the tracks checked in this call: how many are downloadable, have a free link, are gated, are not downloadable or are `blocked`, and how many the API did not return at all (`unavailable`, e.g. private or deleted). `truncated` is true when more tracks follow; `notes` then gives the next `offset`.
 
 ### `resolve_url`
 
 Input: `url`, a public `soundcloud.com` or `on.soundcloud.com` link to a track, playlist or profile. Returns its `type`, `id`, `urn`, title and author. Links that are not on SoundCloud are rejected before any request is made.
 
-## Usage examples
+## Known limitations
 
-Ask Claude, and the `dj-crate` skill takes over:
+- **BPM and key are often missing.** SoundCloud returns `bpm` and `key_signature` only for tracks where analysis data exists, and many tracks have neither. The server-side BPM filter has also been unreliable in the past, which is why every result is checked again locally.
+- **`download_url` is an API link, not a browser link.** It points to `api.soundcloud.com` and works only with an OAuth token, so clicking it in a browser fails even when you are signed in. The server returns it as metadata confirming the artist enabled downloads, and never requests it. To actually download, open the track page (`permalink_url`) and use SoundCloud's own Download button, which is there whenever downloads are enabled.
+- **Proxies:** Node's built-in `fetch` ignores proxy variables, so when `HTTPS_PROXY` / `HTTP_PROXY` is set the server routes its requests through that proxy itself (honouring `NO_PROXY`). Only http(s) proxies work, not SOCKS. Node may print an "EnvHttpProxyAgent is experimental" warning to stderr; it is harmless.
+- **Rate limits:** SoundCloud limits requests per minute, and new apps can get less. The server honours `429` with `Retry-After` or SoundCloud's `x-ratelimit-reset` header, waiting briefly once or twice before giving up. Searches scan at most 5 pages. A request without an answer is given up after 20 seconds.
+- **Gate detection is a heuristic** based on a list of known gate domains. An unknown gate shows up as `kind: "other"`; the server still never follows it.
+- **Not tested against the live API.** The tests use mocked responses modelled on SoundCloud's published spec. If something differs in practice, please open an issue.
+- **Install size.** Claude Code installs the development packages of this repository too, about 140 MB. The server itself does not need them.
+- The API surface was checked against SoundCloud's official OpenAPI spec (`soundcloud/api`, November 2026). If SoundCloud changes the API, open an issue.
 
-- "Build me a 60-minute melodic techno warm-up crate, 120–124 BPM, only free downloads."
-- "Find free-download drum & bass tracks around 174 BPM and sort them by Camelot key."
-- "Which tracks in https://soundcloud.com/some-label/sets/free-downloads-2026 can I download, and under what license?"
-- "Check this track: https://soundcloud.com/artist/track-name. Is it downloadable, and can I use it in a mix I upload to Mixcloud?"
+## Works well with (optional)
 
-You can also call the skill directly with `/soundcloud-dj:dj-crate`.
-
-The skill returns a numbered table with these columns: Artist – Title, BPM, key (Camelot), length, a transition note, the link (the track page, where SoundCloud's Download button is, or the artist's external link, with gated links marked) and the license verdict. After the table it lists the dropped tracks and repeats the license reminder.
-
-## Automix: from crate to mix (prototype)
-
-Once you have downloaded the tracks with SoundCloud's own Download button (or have other files you are allowed to use), ask Claude to mix them:
-
-- "Mix these four files into a continuous set: ~/music/a.mp3, ~/music/b.mp3, ~/music/c.mp3, ~/music/d.mp3."
-- "Turn the crate you just built into a mix. The downloaded files are in ~/Downloads/crate."
-
-The `dj-automix` skill sets up the tool on first use and then:
-1. measures each track's tempo, beat grid and key;
-2. time-stretches all tracks to one tempo without changing pitch;
-3. blends them on 8-bar phrase boundaries with a 16-bar bass-swap transition;
-4. masters the mix to a loudness target (-9 LUFS by default) with a true-peak limiter, so neither the WAV nor the MP3 clips;
-5. writes `mix.mp3`, `mix.wav`, a tracklist, a `.cue` file and a JSON report with the measured beat alignment of every transition and the master's loudness.
-
-Where two keys clash, `--clash-bars 8` makes that blend shorter.
-
-It needs Python 3.11+ and ffmpeg built with `rubberband`. You can also run it by hand or try a demo without any music; see [`automix/README.md`](automix/README.md).
-
-You can also add **samples** (loops, horns, vocal shots, risers): tell Claude where they should go, for example "a horn on every transition, and my perc loop for 8 bars before the second one". Loops are synced to the mix tempo, and one-shots land on the beat. The crate format is described in [`automix/README.md`](automix/README.md#samples-loops-and-one-shots).
-
-### A video for the mix
-
-Ask Claude for a video, and the `dj-visuals` skill renders one from the mix:
-
-- "Make a YouTube video of the whole set, title 'DJ NAME - JUMP UP SESSION'."
-- "Make a 30-second Instagram reel from the best drop of the mix."
-
-The visuals react separately to the kick (the centre orb swells), the snare (shockwave rings) and the hi-hats (sparkling particles), and the bass drives the tunnel behind them. Each track gets its own colour, crossfaded during blends, and its title appears when it starts, all taken from the mix's JSON report. Formats: 1920x1080, 1080x1920 for reels and 1080x1080. Everything is rendered locally with numpy and ffmpeg: no GPU, no API key, no third-party visuals. See [`automix/README.md`](automix/README.md#video-for-a-mix).
-
-It is a prototype:
-- it assumes constant-tempo 4/4 music with a kick on the downbeat (drum & bass, house, techno);
-- keys estimated from audio can be wrong, so keys from SoundCloud metadata are preferred;
-- it picks mix points by phrase structure, not by taste.
-
-Listen before you publish, and remember that every track's license has to allow it.
-
-## "Free download" does not mean free to use in public
-
-A free download on SoundCloud usually only lets **you** have the file for **personal use**. Before you publish, stream or monetise a mix (SoundCloud, Mixcloud, YouTube, Twitch, a paid gig):
-
-- check each track's license and description;
-- `all-rights-reserved`: get the artist's permission, or rely on a platform licence;
-- CC **NC** (NonCommercial): no monetised or commercial use;
-- CC **ND** (NoDerivatives): a mix may count as an adaptation, so ask the artist;
-- CC BY / no-rights-reserved: generally fine with credit;
-- CC BY-SA: allowed with credit, but a mix that adapts the track must itself be shared under BY-SA, which is not possible if the same mix contains all-rights-reserved tracks.
-
-The server's `license.public_mix` field is a hint, not legal advice.
+[earshot](https://github.com/Leonxlnx/earshot) (MIT, third-party, installed separately) can meter a finished mix, for example its loudness, true peak and spectrum, and draw a picture of one transition for the agent to read. It does not verify beatmatching or taste. We have not tested the combination.
 
 ## Development
 
@@ -296,11 +275,13 @@ npm run list-tools
 ```
 
 - `npm run build` type-checks the code and bundles `src/` into `dist/server.js` with esbuild. Commit the rebuilt `dist/server.js` together with any source change.
-- **Releasing:** Claude Code only delivers a plugin update when the version in `.claude-plugin/plugin.json` changes. Bump `package.json` (`npm version <x.y.z> --no-git-tag-version`), `.claude-plugin/plugin.json` and `SERVER_VERSION` in `src/config.ts` together; a test fails if they differ.
+- **Releasing:** Claude Code only delivers a plugin update when the version in `.claude-plugin/plugin.json` changes. Bump `package.json` (`npm version <x.y.z> --no-git-tag-version`), `.claude-plugin/plugin.json`, `server.json` (twice) and `SERVER_VERSION` in `src/config.ts` together, rebuild, and add the changes to [CHANGELOG.md](CHANGELOG.md); a test fails if the versions differ.
 - `npm test` runs the vitest suite. Every test uses a scripted, mocked `fetch`, and a global setup makes any real network call fail. **No test calls the SoundCloud API.**
 - `npm run list-tools` starts the bundled server over stdio, does the MCP handshake and prints the tools.
 - `node scripts/smoke.mjs <tool> '<json-args>'` calls one tool against the **real** SoundCloud service, for example `node scripts/smoke.mjs get_track '{"track":"https://soundcloud.com/forss/flickermood"}'`. It is a manual check and is not part of `npm test`.
-- automix has its own Python test suite on synthetic audio: `cd automix && .venv/bin/python -m pytest -q tests` (see [`automix/README.md`](automix/README.md)).
+- automix has its own Python test suite on synthetic audio, see [`automix/README.md`](automix/README.md#tests).
+- CI runs both suites on Linux, Windows and macOS, and then does what a newcomer does: setup, demo and video, in folders with spaces.
+- `assets/demo.gif` is built from the synthetic demo by `scripts/demo-gif.py`.
 
 Project layout:
 
@@ -309,8 +290,11 @@ Project layout:
 .claude-plugin/marketplace.json  single-plugin marketplace (this repo)
 .mcp.json                        starts dist/server.js with your env credentials
 skills/dj-crate/SKILL.md         DJ crate workflow
-skills/dj-automix/SKILL.md       runs automix on local files
-automix/                         Python automix prototype (analysis, stretch, mixer, tests)
+skills/dj-automix/SKILL.md       mixes local files
+skills/dj-visuals/SKILL.md       renders a video of a mix
+automix/dj.py                    doctor, setup, demo, mix and visuals on every system
+automix/                         Python tools (analysis, keys, stretch, mixer, master, visuals, tests)
+server.json                      MCP registry entry
 src/
   index.ts                       stdio entry point
   server.ts                      MCP tool registration (zod schemas)
@@ -326,15 +310,6 @@ src/
   camelot.ts                     key → Camelot conversion and compatibility
 tests/                           vitest suites with mocked API responses
 ```
-
-## Known limitations
-
-- **BPM and key are often missing.** SoundCloud returns `bpm` and `key_signature` only for tracks where analysis data exists, and many tracks have neither. The server-side BPM filter has also been unreliable in the past, which is why every result is checked again locally.
-- **`download_url` is an API link, not a browser link.** It points to `api.soundcloud.com` and works only with an OAuth token, so clicking it in a browser fails even when you are signed in. The server returns it as metadata confirming the artist enabled downloads, and never requests it. To actually download, open the track page (`permalink_url`) and use SoundCloud's own Download button, which is there whenever downloads are enabled.
-- **Proxies:** Node's built-in `fetch` ignores proxy variables, so when `HTTPS_PROXY` / `HTTP_PROXY` is set the server routes its requests through that proxy itself (honouring `NO_PROXY`). Node may print an "EnvHttpProxyAgent is experimental" warning to stderr; it is harmless.
-- **Rate limits:** the server honours `429` with `Retry-After` or SoundCloud's `x-ratelimit-reset` header, waiting briefly once or twice before giving up. Searches scan at most 5 pages.
-- **Gate detection is a heuristic** based on a list of known gate domains. An unknown gate shows up as `kind: "other"`; the server still never follows it.
-- The API surface was checked against SoundCloud's official OpenAPI spec (`soundcloud/api`, November 2026). If SoundCloud changes the API, open an issue.
 
 ## License
 

@@ -50,15 +50,15 @@ Options:
 - `--title`: the header text (DJ name, event, session name).
 - `--palette neon | ice | fire | toxic`.
 - `--stills 4`: also saves 4 PNG frames, so you can look at the result without playing it.
-- `--fps 30` (default), `--workers N` (default: CPU cores - 1), `--preset veryfast` (x264; `medium` gives smaller files but is slower).
+- `--fps 30` (default), `--workers N` (default: CPU cores - 1), `--preset` (x264, default `superfast`; `veryfast` gives somewhat smaller files for about twice the encoding time).
 
-For a whole set, run it in the background. On a 4-core machine it renders at about real time, so a 30-minute set takes about 30 minutes; more cores make it faster. Render a 20-second test with `--stills` first so the user can approve the look and the title.
+For a whole set, run it in the background. It can take about as long as the set itself on a 4-core machine; more cores make it faster. While it renders, the file is called `NAME.part.mp4`. Render a 20-second test with `--stills` first so the user can approve the look and the title.
 
-If the user has no mix JSON (a mix from other software), render without it. Offer to add titles if they give you a tracklist with timestamps: write a small JSON in the same shape, `{"bpm": 174, "tracks": [{"title": ..., "first_downbeat": seconds}], "transitions": [{"start": s, "end": s, "bass_swap": s}]}`.
+If the user has no mix JSON (a mix from other software), render without it. Offer to add titles if they give you a tracklist with timestamps: write a small JSON, `{"tracks": [{"title": "One", "first_downbeat": 0}, {"title": "Two", "first_downbeat": 180.5}]}`, with times in seconds. For colour blends add `"transitions": [{"start": s, "end": s}]`, exactly one per track change. `--reel-auto` also needs `bpm` and each `bass_swap`; without them use `--start`.
 
 ## 3. Check and report
 
-- Look at the stills (open the PNGs). Check that the title is readable and not cut off, and that the frame is neither almost black nor blown out. If it is, adjust `--title` or the palette and re-render the test.
+- Look at the stills (open the PNGs). Check that the title is readable and not cut off, and that the frame is neither almost black nor blown out. If it is, adjust `--title` (the header), the title in the mix JSON (long ones are cut with "…") or the palette and re-render the test. Emoji are left out of titles.
 - Tell the user where the MP4 and the stills are, the format and length, and for a reel where it starts in the mix and why (which drop).
 - Pass on the license note.
 

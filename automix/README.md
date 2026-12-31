@@ -1,12 +1,12 @@
 # automix (prototype)
 
-Beat-matched DJ mixes from **local audio files you are allowed to use**, for example tracks you downloaded with the artist's own Download button after building a crate with this plugin's `dj-crate` skill. In Claude Code the `dj-automix` skill runs it for you; this page covers running it by hand.
+Beat-matched DJ mixes from **local audio files you are allowed to use**, for example tracks you downloaded with the artist's own Download button after building a crate with this plugin's `dj-crate` skill. In Claude Code the `dj-automix` and `dj-visuals` skills run it for you; this page covers running it by hand. No API keys are needed.
 
 automix **never downloads anything** and never touches streams. It works only on files you give it.
 
 ## What it does
 
-1. **Analyses** every track: tempo, a sample-accurate beat/downbeat grid, an estimate of the musical key (Camelot), and energy per bar.
+1. **Analyses** every track: tempo, a sample-accurate beat/downbeat grid, an estimate of the musical key (Camelot) with a confidence, and energy per bar.
 2. **Beat-matches**: time-stretches every track to one tempo (the median of the crate, or `--bpm`) with [Rubber Band](https://breakfastquay.com/rubberband/) through ffmpeg, preserving pitch, then re-measures the grid on the stretched audio.
 3. **Plans** transitions on phrase boundaries (every 8 bars): the incoming track's first downbeat lands on the outgoing track's mix-out downbeat, with 16 bars of overlap by default.
 4. **Blends** like a DJ with a bass swap: the incoming highs rise over the first half, the bass lines swap at the midpoint (never two bass lines at once), and the outgoing highs fade over the second half.
@@ -14,48 +14,56 @@ automix **never downloads anything** and never touches streams. It works only on
 
 ## Install
 
-Requirements: Python 3.11+, and ffmpeg built with `rubberband` (`ffmpeg -filters | grep rubberband`). Run the commands below from this `automix/` folder.
+You need Python 3.11 or newer and ffmpeg with the `rubberband` filter: `brew install ffmpeg-full` on macOS (the plain `ffmpeg` formula lacks it), `winget install Gyan.FFmpeg` on Windows, `sudo apt install ffmpeg` on Debian and Ubuntu.
+
+`dj.py` is the one command for everything. Run it from this `automix/` folder. **On Windows, write `py -3` instead of `python3`.**
+
+Check what is there and what is missing:
 
 ```bash
-python3 -m venv .venv
+python3 dj.py doctor
 ```
 
+Create the Python environment and install the packages (about 500 MB, a few minutes):
+
 ```bash
-.venv/bin/pip install -r requirements.txt
+python3 dj.py setup
 ```
+
+If ffmpeg is somewhere unusual, set `AUTOMIX_FFMPEG` to its full path.
 
 ## Use
 
-Try it without any music (generates four synthetic DnB tracks):
+Try it without any music. This generates four synthetic DnB tracks and mixes them:
 
 ```bash
-.venv/bin/python -m automix demo -o out/demo/mix
+python3 dj.py demo -o out/demo
 ```
 
 Mix your own files in play order:
 
 ```bash
-.venv/bin/python -m automix mix --files a.mp3 b.mp3 c.mp3 -o out/mymix
+python3 dj.py mix --files a.mp3 b.mp3 c.mp3 -o out/mymix
 ```
 
-Or use a crate file. `camelot` and `license` are optional and can be copied from the plugin's `get_track` output. Metadata keys override the audio estimate:
+Or use a crate file. Only `path` is required; the rest can be copied from the plugin's `get_track` output. `camelot` overrides the audio estimate, and `bpm` tells the beat detection where to look. On Windows write paths with forward slashes (`C:/Users/me/one.mp3`):
 
 ```json
 [
-  {"path": "tracks/one.mp3", "title": "Artist A - One", "camelot": "8A", "license": "cc-by"},
+  {"path": "tracks/one.mp3", "title": "Artist A - One", "bpm": 174, "camelot": "8A", "license": "cc-by"},
   {"path": "tracks/two.mp3", "title": "Artist B - Two", "camelot": "9A", "license": "cc-by-nc"}
 ]
 ```
 
 ```bash
-.venv/bin/python -m automix mix --crate crate.json -o out/mymix --bars 16
+python3 dj.py mix --crate crate.json -o out/mymix --bars 16
 ```
 
 Options:
 - `--bpm 174` fixes the target tempo.
 - `--bars 32` sets a longer blend.
 - `--auto-order` sorts the crate by BPM and Camelot compatibility.
-- `--bpm-range 120 135` sets the tempo range for house or techno. The default is 160–190 (drum & bass).
+- `--bpm-range 120 135` says which tempos to expect. The default is 160–190 (drum & bass). A track with a clear beat outside the default range is measured at its own tempo, with a warning.
 - `--clash-bars 8` gives transitions between clashing keys a shorter blend.
 - `--lufs -9` sets the master loudness (default -9 LUFS); `--no-limiter` turns the limiter off and only sets the true peak to -1.5 dBTP.
 
@@ -67,7 +75,7 @@ encoding and re-encoded quieter if it would go over -1 dBTP.
 To inspect tracks without mixing:
 
 ```bash
-.venv/bin/python -m automix analyze a.mp3 b.mp3
+python3 dj.py analyze a.mp3 b.mp3
 ```
 
 ## Samples (loops and one-shots)
@@ -108,11 +116,11 @@ The tracklist lists every sample with its time, type, tempo change and anchor. T
 `visuals` renders an audio-reactive MP4 of a mix: the whole set for YouTube, a vertical reel or a square clip.
 
 ```bash
-.venv/bin/python -m automix visuals out/mymix.mp3 --mix-json out/mymix.json -o out/mymix_youtube.mp4 --title "DJ NAME - SESSION" --stills 4
+python3 dj.py visuals out/mymix.mp3 --mix-json out/mymix.json -o out/mymix_youtube.mp4 --title "DJ NAME - SESSION" --stills 4
 ```
 
 ```bash
-.venv/bin/python -m automix visuals out/mymix.mp3 --mix-json out/mymix.json --format reel --reel-auto --duration 30 -o out/mymix_reel.mp4
+python3 dj.py visuals out/mymix.mp3 --mix-json out/mymix.json --format reel --reel-auto --duration 30 -o out/mymix_reel.mp4
 ```
 
 - **Drums from the mixed audio:** kick (35–120 Hz), snare (1.2–4.5 kHz) and hats (7–14 kHz) are taken as spectral flux in their own bands, normalised to the local level so breakdowns and drops both react. No stems are needed.
@@ -123,17 +131,25 @@ The tracklist lists every sample with its time, type, tempo change and anchor. T
   - bass and level: the tunnel.
 - **From the mix JSON:** each track's colour (crossfaded over its blend), its title (shown once its blend is over) and the drops. `--reel-auto` starts 8 bars before the bass swap with the most energy after it.
 - **Options:** `--format youtube|reel|square`, `--start`/`--duration`, `--palette neon|ice|fire|toxic`, `--fps`, `--workers` (default: CPU cores - 1), `--preset` (x264).
-- **Speed:** frames are stateless (tunnel phase and particle travel are integrated up front), so they render in parallel processes. Radial elements use 1-D lookup tables, the glow is computed at quarter size, and ffmpeg scales the frames up. A 4-core machine renders about real time.
+- **Speed:** frames are drawn in parallel processes at half size and scaled up by ffmpeg, so more CPU cores make it faster. Expect a whole set to take on the order of its own length on a 4-core machine; try `--duration 20` first.
+- **File size:** roughly 4 GB per hour at the YouTube size (calculated from short clips). `--preset veryfast` gives somewhat smaller files for about twice the encoding time.
+- **Titles:** long titles get up to two lines, then "…". To shorten one, edit it in the mix JSON. Emoji are left out.
+- **Without automix:** you can write the mix JSON by hand: `{"tracks": [{"title": "One", "first_downbeat": 0}, {"title": "Two", "first_downbeat": 180.5}]}`, times in seconds. `transitions` is optional; if you list it, give one entry per track change.
+- **While rendering** the file is called `NAME.part.mp4`.
 
 ## Tests
+
+```bash
+.venv/bin/python -m pip install -r requirements-dev.txt
+```
 
 ```bash
 .venv/bin/python -m pytest -q tests
 ```
 
-The tests use synthetic tracks with known tempo, downbeat and key (no third-party audio, no network). They check:
+On Windows the interpreter is `.venv\Scripts\python.exe`. The tests use synthetic tracks with known tempo, downbeat and key (no third-party audio, no network). They check:
 - tempo within ±0.05 BPM and downbeat within 3 ms, including a downbeat at sample 0 and long leading silence;
-- key estimates;
+- key estimates, including tracks with a distorted bass and noise;
 - transitions aligned within 3 ms and starting on phrase boundaries;
 - the bass swap actually preventing double bass;
 - no clipping, and that the outputs and the license note are written.
@@ -141,7 +157,7 @@ The tests use synthetic tracks with known tempo, downbeat and key (no third-part
 ## Limits (prototype)
 
 - **Constant tempo, 4/4, a kick on the downbeat** are assumed (true for most DnB, house and techno). Tracks with tempo changes, half-time intros or no kick on "1" can get a wrong grid.
-- **Key detection is an estimate.** Major/minor and relative-key mix-ups happen, as with every audio-only key detector, so pass `camelot` from metadata when you have it.
+- **Key detection is an estimate.** It combines two key profiles with the most common bass note. On 120 difficult synthetic tracks that were not used for tuning it named the exact key for 104, against 43 for the method used up to 0.5.0 (`tests/bench_keys.py 2 3`). It has **not been measured on a labelled set of real music**. Uncertain keys are marked in the tracklist with the runner-up. Pass `camelot` from metadata when you have it.
 - **Samples are placed where you say.** It does not choose sample positions itself, and does not duck or EQ the tracks under a sample.
 - **Mix points are chosen by structure, not taste.** It blends from the last 8-bar phrase that leaves room for the transition. It does not judge energy, vocals or the "right moment" like a DJ.
 - **Tempo:** every track is stretched to one tempo, and stretches beyond ±8 % are flagged.
