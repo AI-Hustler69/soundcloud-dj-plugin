@@ -1,0 +1,37 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.AI-Hustler69/soundcloud-dj-mcp",
+  "title": "SoundCloud DJ Crate",
+  "description": "Find free-download SoundCloud tracks, check licenses, BPM and Camelot key. Metadata only.",
+  "repository": {
+    "url": "https://github.com/AI-Hustler69/soundcloud-dj-plugin",
+    "source": "github"
+  },
+  "version": "0.6.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "soundcloud-dj-mcp",
+      "version": "0.6.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "SOUNDCLOUD_CLIENT_ID",
+          "description": "Client ID of your own SoundCloud API app. Without it the server runs in limited mode.",
+          "isRequired": false,
+          "isSecret": true,
+          "format": "string"
+        },
+        {
+          "name": "SOUNDCLOUD_CLIENT_SECRET",
+          "description": "Client secret of your own SoundCloud API app.",
+          "isRequired": false,
+          "isSecret": true,
+          "format": "string"
+        }
+      ]
+    }
+  ]
+}
