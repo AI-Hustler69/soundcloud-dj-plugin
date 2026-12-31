@@ -666,7 +666,7 @@ def _frame_jobs(plan: Plan, feats: Features, f0: int, nfr: int, total: float) ->
 def render_visuals(audio_path: str, out: str, fmt: str = "youtube", mix_json: str | None = None,
                    start: float | None = None, duration: float | None = None, reel_auto: bool = False,
                    fps: int = 30, palette: str = "neon", header: str = "", stills: int = 0,
-                   preset: str = "veryfast", crf: int = 20, workers: int | None = None,
+                   preset: str = "superfast", crf: int | None = None, workers: int | None = None,
                    progress=None) -> VisualsResult:
     """Render the video. ``reel_auto`` picks the most energetic drop (needs ``duration``, default 30 s)."""
     import multiprocessing as mp
@@ -701,6 +701,8 @@ def render_visuals(audio_path: str, out: str, fmt: str = "youtube", mix_json: st
 
     target.parent.mkdir(parents=True, exist_ok=True)
     part = target.with_name(f"{target.stem}.part{target.suffix}")  # renamed when finished: no broken video is left
+    if crf is None:  # measured: superfast at 22 looks as good as veryfast at 20 for half the CPU, 20 % more bytes
+        crf = 22 if preset in ("superfast", "ultrafast") else 20
     # HD players expect BT.709 colours; ffmpeg would convert with BT.601 and leave the file untagged
     vf = f"scale={ow}:{oh}:flags=lanczos:out_color_matrix=bt709:out_range=tv,format=yuv420p"
     colour = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"]
