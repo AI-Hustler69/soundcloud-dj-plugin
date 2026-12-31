@@ -63,8 +63,8 @@ python3 dj.py mix --crate crate.json -o out/mymix --bars 16
 
 Every mix also writes two files that point to your **original** tracks, so you can play the same set yourself:
 
-- `mymix.rekordbox.xml` for Rekordbox: a playlist in play order, with tempo, beat grid, key and memory cues for each track (`Mix in`, `Bass in`, `Mix out`, `Bass out`, `End`). A key that is marked as uncertain is left out.
-- `mymix.m3u8`: the playlist alone, without cues, for programs that read this common format.
+- `mymix.rekordbox.xml` for Rekordbox: a playlist in play order, with tempo, beat grid, key and memory cues for each track (`Mix in`, `Bass in`, `Mix out`, `Bass out`, `End`). The first track has `Start` instead of the mix-in cues, and the last one has no mix-out cues. A key that is marked as uncertain is left out.
+- `mymix.playlist.m3u8`: the playlist alone, without cues, for programs that read this common format.
 
 To import the XML in Rekordbox (menu names can differ between versions):
 
@@ -72,7 +72,7 @@ To import the XML in Rekordbox (menu names can differ between versions):
 2. In *Preferences → View → Layout*, tick *rekordbox xml*, so that it shows in the tree on the left.
 3. Open it in the tree and drag the playlist to *Playlists*.
 
-**Back up your Rekordbox library first.** For tracks that are already in it, the import can replace your own beat grids, cues and key. In that case import only the `.m3u8` (*File → Import → Import Playlist*).
+**Back up your Rekordbox library first.** For tracks that are already in it, the import can replace your own beat grids, cues, key, and details such as title, artist, genre and comments (the file holds those from the tags of your audio files). In that case import only the `.m3u8` (*File → Import → Import Playlist*).
 
 Check the beat grid of each track before you play. The files were checked against XML files that Rekordbox wrote and with an independent reader, but **not yet in Rekordbox itself**. MP3 files with a complete LAME tag get a 26 ms correction that the Mixxx project measured. Both files contain the full paths of your music, so they stop working when you move it, and you may not want to share them.
 
@@ -171,7 +171,7 @@ On Windows the interpreter is `.venv\Scripts\python.exe`. The tests use syntheti
 - key estimates, including tracks with a distorted bass and noise;
 - transitions aligned within 3 ms and starting on phrase boundaries;
 - the bass swap actually preventing double bass;
-- no clipping, and that the outputs and the license note are written.
+- no clipping, the exported beat grid and cue points against the known grid of the original files, and that the outputs and the license note are written.
 
 ## Limits (prototype)
 

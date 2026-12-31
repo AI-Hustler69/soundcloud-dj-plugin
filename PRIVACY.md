@@ -16,6 +16,6 @@ If you set `HTTPS_PROXY` or `HTTP_PROXY`, the SoundCloud requests go through tha
 - Your API keys. They are read from environment variables, kept in memory, and never written to disk, logged or shown in tool results.
 - The access token, kept in memory until the server stops.
 
-**What is stored:** the Python environment in the plugin's data folder, and the mixes and videos in the folders you choose. To remove the environment, delete the `automix-venv` folder there. Like any installation, pip and npm keep downloaded packages in their own caches.
+**What is stored:** the Python environment in the plugin's data folder, and the mixes and videos in the folders you choose. Next to each mix there is a playlist and a Rekordbox file that contain the full paths of your music and its tags, so look at them before you share them. To remove the environment, delete the `automix-venv` folder there. Like any installation, pip and npm keep downloaded packages in their own caches.
 
 Questions: [open an issue](https://github.com/AI-Hustler69/soundcloud-dj-plugin/issues) (issues are public, so leave out personal details).

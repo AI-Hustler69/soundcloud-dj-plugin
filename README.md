@@ -56,7 +56,7 @@ The plugin has four parts:
 
 | Part | What it does |
 |---|---|
-| `dj-automix` skill (prototype) | Beat-matches local files into one mix: one tempo, phrase-aligned transitions with a bass swap, optional samples on the grid, a loudness-targeted master, a tracklist and a cue sheet. Also exports the set to Rekordbox (beat grids and cue points) and as an M3U8 playlist. |
+| `dj-automix` skill (prototype) | Beat-matches local files into one mix: one tempo, phrase-aligned transitions with a bass swap, optional samples on the grid, a loudness-targeted master, a tracklist and a cue sheet. Also writes the set as an M3U8 playlist and as [Rekordbox XML](automix/README.md#open-the-set-in-rekordbox-or-other-dj-software) with beat grids and cue points (not yet tested in Rekordbox itself). |
 | `dj-visuals` skill | Renders an audio-reactive video of a mix: 16:9, a 9:16 reel or a square. Kick, snare and hats each move something, and each title appears once its blend is over. No AI-generated images. |
 | `dj-crate` skill | Finds candidates, checks download flags and licenses, orders the set by BPM and Camelot key and suggests transitions. |
 | `soundcloud` MCP server | Four read-only tools on the official SoundCloud API, for Claude Code and [other MCP clients](#other-mcp-clients). |
@@ -297,7 +297,7 @@ skills/dj-crate/SKILL.md         DJ crate workflow
 skills/dj-automix/SKILL.md       mixes local files
 skills/dj-visuals/SKILL.md       renders a video of a mix
 automix/dj.py                    doctor, setup, demo, mix and visuals on every system
-automix/                         Python tools (analysis, keys, stretch, mixer, master, visuals, tests)
+automix/                         Python tools (analysis, keys, stretch, mixer, master, export, visuals, tests)
 server.json                      MCP registry entry
 src/
   index.ts                       stdio entry point

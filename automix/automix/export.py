@@ -33,27 +33,43 @@ def _clean(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def _full(path: str) -> str:
+    """The absolute path without "..", spelled as the user gave it where that names the same file."""
+    full = os.path.abspath(path)
+    try:
+        same = os.path.samefile(full, path)
+    except OSError:
+        same = not os.path.exists(path)
+    if not same:  # ".." after a link to a folder
+        full = os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+    return full if os.name == "nt" else "/" + full.lstrip("/")
+
+
 def location(path: str) -> str:
     """The file as Rekordbox writes it: file://localhost/C:/Music/One%20Two.mp3"""
-    full = os.path.abspath(path)
+    full = _full(path)
     raw = full.replace("\\", "/").encode("utf-8", "replace") if os.name == "nt" else os.fsencode(full)
     return "file://localhost/" + quote(raw[1:] if raw.startswith(b"/") and not raw.startswith(b"//") else raw, safe="/:()")
 
 
 def _tags(path: str) -> dict[str, str]:
     """Title, artist, ... from the file, so that an import does not replace them with nothing."""
-    try:
-        out = run_ffmpeg(["-i", ffmpeg_path(path), "-f", "ffmetadata", "-"], f"read the tags of {path}").stdout
-    except (AutomixError, OSError, subprocess.SubprocessError):
-        return {}
     found: dict[str, str] = {}
-    text = re.sub(r"\\\r?\n", " ", out.decode("utf-8", "replace"))  # a line break inside a value is escaped
-    for line in text.splitlines():
-        if line.startswith("["):  # chapters follow
+    for stream in ([], ["-map_metadata", "0:s:a:0"]):  # Ogg files keep the tags in the audio stream
+        try:
+            out = run_ffmpeg(["-i", ffmpeg_path(path), *stream, "-f", "ffmetadata", "-"], f"read the tags of {path}").stdout
+        except (AutomixError, OSError, subprocess.SubprocessError):
             break
-        key, sep, value = line.partition("=")
-        if sep and key.lower() in TAGS and _clean(value):
-            found.setdefault(TAGS[key.lower()], _clean(re.sub(r"\\(.)", r"\1", value)))
+        # A backslash escapes the next character, also a line break inside a value.
+        for line in re.findall(r"(?:\\.|[^\\\n])+", out.decode("utf-8", "replace"), re.S):
+            if line.startswith("["):  # chapters follow
+                break
+            key, sep, value = line.partition("=")
+            value = _clean(re.sub(r"\\(.)", r"\1", value, flags=re.S))
+            if sep and key.lower() in TAGS and value:
+                found.setdefault(TAGS[key.lower()], value)
+        if found:
+            break
     return found
 
 
@@ -116,6 +132,20 @@ def _first_beat(a: TrackAnalysis, shift: float) -> tuple[float, int]:
     return max(0.0, t - back * a.beat_period), (-back) % 4 + 1
 
 
+def _grid(a: TrackAnalysis, shift: float) -> list[tuple[float, int]]:
+    """(seconds, number in the bar) of the points where the beat grid starts, or starts again.
+
+    The file holds the tempo with two decimals. Where that would drift by more than 2 ms, a new point on a
+    downbeat puts the grid back in place; whole tempos need only the first one.
+    """
+    points = [_first_beat(a, shift)]
+    drift = 4 * abs(a.beat_period - 60 / round(a.bpm, 2))  # per bar
+    step = max(8, int(0.002 / drift)) if drift * a.bars > 0.002 else 0
+    if step:
+        points += [(a.downbeat(bar) + shift, 1) for bar in range(step, a.bars, step)]
+    return points
+
+
 def rekordbox_xml(result: MixResult, name: str) -> bytes:
     ids: dict[str, str] = {}
     root = ET.Element("DJ_PLAYLISTS", Version="1.0.0")
@@ -135,8 +165,8 @@ def rekordbox_xml(result: MixResult, name: str) -> bytes:
             if placed.camelot and not placed.camelot_uncertain:
                 attrs["Tonality"] = placed.camelot
             nodes[loc] = ET.SubElement(collection, "TRACK", attrs)
-            beat, number = _first_beat(a, shift)
-            ET.SubElement(nodes[loc], "TEMPO", Inizio=f"{beat:.3f}", Bpm=f"{a.bpm:.2f}", Metro="4/4", Battito=str(number))
+            for beat, number in _grid(a, shift):
+                ET.SubElement(nodes[loc], "TEMPO", Inizio=f"{beat:.3f}", Bpm=f"{a.bpm:.2f}", Metro="4/4", Battito=str(number))
         entries.append(ids[loc])
         for cue, t in cue_points(result, i):  # Num -1: a memory cue; 0-7 would take the DJ's hot cue pads
             ET.SubElement(nodes[loc], "POSITION_MARK", Name=cue, Type="0", Start=f"{t + shift:.3f}", Num="-1")
@@ -154,5 +184,7 @@ def m3u8(result: MixResult) -> bytes:
     """The original files in play order. Most players and DJ programs read this format."""
     lines = ["#EXTM3U"]
     for src in result.sources:
-        lines += [f"#EXTINF:{round(src.analysis.duration)},{_clean(src.title)}", os.path.abspath(src.path)]
+        if re.search(r"[\r\n]", src.path):
+            raise AutomixError(f"the format cannot hold the line break in the file name of {_clean(src.title)}")
+        lines += [f"#EXTINF:{round(src.analysis.duration)},{_clean(src.title)}", _full(src.path)]
     return ("\n".join(lines) + "\n").encode("utf-8", "surrogateescape")
