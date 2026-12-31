@@ -2,14 +2,15 @@
 from __future__ import annotations
 
 import json
+import math
 import subprocess
 
 import numpy as np
 import pytest
 import soundfile as sf
 
-from automix.visuals import (ANALYSIS_SR, Features, Plan, Renderer, TrackSpan, analyse, load_plan,
-                             pick_reel_window, render_visuals)
+from automix.visuals import (ANALYSIS_SR, RMAX, RSTEPS, Features, Plan, Renderer, TrackSpan, _hsv, analyse,
+                             load_plan, pick_reel_window, render_visuals)
 
 FPS = 30
 SR = ANALYSIS_SR
@@ -113,6 +114,55 @@ def test_frame_reacts_to_the_kick_and_is_deterministic():
     centre = (slice(30, 66), slice(62, 98))
     assert hit[centre].mean() > calm[centre].mean() + 10
     assert np.array_equal(r.frame(k=0.0, **args), calm)  # no hidden state
+
+
+def _plain_frame(r, t, phase, travel, k, sn, hh, bass, en, hue_a, hue_b, mix, wave_ages, title, progress):
+    """The look written down plainly, whole picture at a time in float: what Renderer.frame must match."""
+    from scipy.ndimage import uniform_filter
+
+    w, h, s, rr = r.w, r.h, min(r.w, r.h), r.rr
+    c = _hsv(hue_a, 0.85, 1.0) * (1 - mix) + _hsv(hue_b, 0.85, 1.0) * mix
+    c2 = _hsv(((hue_a if mix < 0.5 else hue_b) + 0.5) % 1, 0.6, 1.0)
+    # orb, shockwaves and flash over the radius
+    radius = 0.16 * (1 + 0.42 * k)
+    prof = np.outer(np.exp(-((rr - radius) / (0.010 + 0.022 * k)) ** 2) * (0.7 + 0.8 * k), 0.55 * c + 0.6 * k * c2 + 0.25)
+    prof += np.outer(np.clip(1 - rr / radius, 0, 1) ** 2 * (0.25 + 0.9 * k), c)
+    for age in wave_ages:
+        ring = np.exp(-((rr - 0.16 - age * 0.95) / (0.006 + 0.02 * age)) ** 2) * (1 - age / 1.1) ** 2
+        prof += np.outer(ring, 0.8 * c + 0.35 * c2 + 0.15)
+    prof += np.outer(0.14 * sn * r.vign, 0.5 + 0.5 * c)
+    shift = (0.012 * hh * (RSTEPS - 1) / RMAX * r.rip).astype(int) if hh > 0.05 else 0
+    img = prof[np.clip(r.ridx + shift, 0, RSTEPS - 1)]
+    # tunnel
+    rings = (0.5 + 0.5 * np.cos(9 * r.logr - phase)) ** 2 * r.vign * (0.22 + 0.9 * en + 0.45 * bass)
+    arms = 0.55 + 0.45 * (r.cosb * math.cos(0.35 * phase) + r.sinb * math.sin(0.35 * phase))
+    img = (img + np.outer(rings[r.ridx] * arms, 0.85 * c)).reshape(h, w, 3)
+    # particles, each a small cross
+    rho = (r.p_rho0 + r.p_spd * travel) % 1.08 + 0.02
+    bright = (0.15 + 1.6 * hh) * (0.6 + 0.4 * np.sin(r.p_tw + 9 * t)) * np.clip(rho * 3, 0, 1)
+    for x, y, b in zip((w / 2 + rho * r.p_cos * s * 0.9).astype(int), (h / 2 + rho * r.p_sin * s * 0.9).astype(int), bright):
+        if 1 <= x < w - 1 and 1 <= y < h - 1:
+            for dx, dy, weight in ((0, 0, 1), (1, 0, 0.5), (-1, 0, 0.5), (0, 1, 0.5), (0, -1, 0.5)):
+                img[y + dy, x + dx] += b * weight * (0.55 + 0.45 * c2)
+    # bloom
+    small = uniform_filter(np.maximum(img[1::4, 1::4] - 0.25, 0) * 0.9, size=(7, 7, 1), mode="constant")
+    img = 1 - np.exp(-1.9 * (img + small.repeat(4, axis=0).repeat(4, axis=1)))
+    for spr, x, y, alpha, colour in r._texts(title, c):
+        r._blit(img, spr, x, y, alpha, colour)
+    img[h - max(2, h // 180) :, : int(w * progress)] = 0.35 + 0.65 * c
+    return (np.clip(img, 0, 1) * 255).astype(np.uint8)
+
+
+@pytest.mark.parametrize("w,h", [(160, 96), (96, 160), (120, 120)])
+def test_the_fast_renderer_matches_the_plain_look(w, h):
+    r = Renderer(w, h, header="DJ TEST")
+    u = np.random.default_rng(3).uniform
+    for i in range(8):
+        args = dict(t=u(0, 3000), phase=u(0, 9000), travel=u(0, 900), k=u() * (i % 4 > 0), sn=u(), hh=[0, 0.03, u(), 1][i % 4],
+                    bass=u(0, 1.2), en=u(0, 1.2), hue_a=u(), hue_b=u(), mix=u() * (i % 2), wave_ages=list(u(0, 1.1, i % 5)),
+                    title=[None, ("Some title", u(0, 10))][i % 2], progress=u())
+        diff = np.abs(r.frame(**args).astype(int) - _plain_frame(r, **args))
+        assert diff.max() <= 1, f"frame {i}: off by {diff.max()} of 255"
 
 
 @pytest.mark.parametrize("workers", [1, 2])

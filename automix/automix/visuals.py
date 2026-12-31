@@ -248,6 +248,9 @@ def _text_sprite(text: str, size: int, bold: bool = True, max_w: int | None = No
 
 RSTEPS = 2048  # resolution of the radial lookup tables (r from 0 to RMAX)
 RMAX = 1.3
+BAND = 20  # rows drawn at a time, a multiple of 4: small enough for the CPU cache (measured best of 4..40)
+TONE_STEPS, TONE_MAX = 1 << 14, 3.0  # above TONE_MAX the tone curve is at 254 of 255 or more
+_TONE = ((1.0 - np.exp(-1.9 * (np.arange(TONE_STEPS) + 0.5) * (TONE_MAX / TONE_STEPS))) * 255).astype(np.uint8)
 
 
 class Renderer:
@@ -257,6 +260,8 @@ class Renderer:
     Speed: every radially symmetric term (vignette, tunnel rings, orb, shockwaves, snare flash) is built
     as a 1-D profile over the radius each frame and looked up per pixel; the tunnel's spiral arms use
     the angle-sum identity on precomputed cos/sin tables. No transcendental function runs per pixel.
+    Pixels are drawn in bands of a few rows, one colour channel at a time, into preallocated buffers that
+    stay in the CPU cache, and the tone curve is a table that goes straight to 8 bits.
     """
 
     def __init__(self, w: int, h: int, seed: int = 7, header: str = ""):
@@ -266,7 +271,7 @@ class Renderer:
         xs, ys = (x - w / 2) / s, (y - h / 2) / s
         r = np.sqrt(xs ** 2 + ys ** 2)
         th = np.arctan2(ys, xs)
-        self.ridx = np.minimum((r / RMAX * (RSTEPS - 1)).astype(np.int32), RSTEPS - 1).ravel()
+        self.ridx = np.minimum((r / RMAX * (RSTEPS - 1)).astype(np.intp), RSTEPS - 1).ravel()
         b = 5.0 * th + 3.0 * np.log(r + 0.04)
         self.cosb, self.sinb = np.cos(b).ravel(), np.sin(b).ravel()
         self.rip = np.sin(12 * th).ravel()  # orb rim ripple pattern
@@ -275,10 +280,19 @@ class Renderer:
         self.logr = np.log(self.rr + 0.04)
         rng = np.random.default_rng(seed)
         self.np = 700
-        self.p_ang = rng.uniform(-math.pi, math.pi, self.np).astype(np.float32)
+        ang = rng.uniform(-math.pi, math.pi, self.np).astype(np.float32)
+        self.p_cos, self.p_sin = np.cos(ang), np.sin(ang)
         self.p_rho0 = rng.uniform(0.0, 1.0, self.np).astype(np.float32)
         self.p_spd = rng.uniform(0.3, 1.0, self.np).astype(np.float32)
         self.p_tw = rng.uniform(0, 2 * math.pi, self.np).astype(np.float32)
+        # the bloom only needs one pixel per 4x4 block: the same tables, thinned out
+        self.bloom = w % 4 == 0 and h % 4 == 0
+        g = np.arange(w * h).reshape(h, w)[1::4, 1::4].ravel()
+        self.g_ridx, self.g_cosb, self.g_sinb, self.g_rip = (a[g] for a in (self.ridx, self.cosb, self.sinb, self.rip))
+        n = BAND * w
+        self.buf = [np.empty(n, np.float32) for _ in range(3)]
+        self.ibuf = [np.empty(n, np.intp) for _ in range(2)]
+        self.ubuf = np.empty(n, np.uint8)
         self.sprites: dict[tuple, np.ndarray] = {}
         self.header = _text_sprite(header, int(s * 0.045), max_w=int(w * 0.9)) if header else None
 
@@ -304,12 +318,14 @@ class Renderer:
     def frame(self, t: float, phase: float, travel: float, k: float, sn: float, hh: float, bass: float,
               en: float, hue_a: float, hue_b: float, mix: float, wave_ages: list[float],
               title: tuple[str, float] | None, progress: float) -> np.ndarray:
+        w, h = self.w, self.h
         ca, cb = _hsv(hue_a, 0.85, 1.0), _hsv(hue_b, 0.85, 1.0)
         c = ca * (1 - mix) + cb * mix
         c2 = _hsv((hue_a + 0.5) % 1 if mix < 0.5 else (hue_b + 0.5) % 1, 0.6, 1.0)
         rr = self.rr
         # --- radial profiles (1-D, cheap) ---
-        tun_r = (0.5 + 0.5 * np.cos(9.0 * self.logr - phase)) ** 2 * self.vign * (0.22 + 0.9 * en + 0.45 * bass)
+        tun_r = ((0.5 + 0.5 * np.cos(9.0 * self.logr - phase)) ** 2 * self.vign
+                 * (0.22 + 0.9 * en + 0.45 * bass)).astype(np.float32)
         R = 0.16 * (1.0 + 0.42 * k)
         width = 0.010 + 0.022 * k
         rim = np.exp(-((rr - R) / width) ** 2) * (0.7 + 0.8 * k)
@@ -321,54 +337,125 @@ class Renderer:
         flash = 0.14 * sn * self.vign
         rim_c = 0.55 * c + 0.6 * k * c2 + 0.25
         prof = (rim[:, None] * rim_c + fill[:, None] * c + waves[:, None] * (0.8 * c + 0.35 * c2 + 0.15)
-                + flash[:, None] * (0.5 + 0.5 * c)).astype(np.float32)  # (RSTEPS, 3)
+                + flash[:, None] * (0.5 + 0.5 * c)).astype(np.float32).T.copy()  # (3, RSTEPS)
         # orb rim ripples with the hats: shift the lookup radius a little by angle
-        idx = self.ridx
-        if hh > 0.05:
-            shift = (0.012 * hh * (RSTEPS - 1) / RMAX) * self.rip
-            idx = np.clip(idx + shift.astype(np.int32), 0, RSTEPS - 1)
-        img = np.take(prof, idx, axis=0)
-        # --- tunnel: radial rings x spiral arms (angle-sum identity, no per-pixel cos) ---
+        ripple = np.float32(0.012 * hh * (RSTEPS - 1) / RMAX) if hh > 0.05 else None
+        # tunnel: radial rings x spiral arms (angle-sum identity, no per-pixel cos)
         q = 0.35 * phase
-        arms = 0.55 + 0.45 * (self.cosb * math.cos(q) + self.sinb * math.sin(q))
-        tun = np.take(tun_r.astype(np.float32), self.ridx) * arms
-        img += tun[:, None] * (0.85 * c)
-        img = img.reshape(self.h, self.w, 3)
-        # --- particles: a starfield flying outward; travel is the integrated speed ---
-        rho = (self.p_rho0 + self.p_spd * travel) % 1.08 + 0.02
-        s = min(self.w, self.h)
-        px = (self.w / 2 + rho * np.cos(self.p_ang) * s * 0.9).astype(np.int32)
-        py = (self.h / 2 + rho * np.sin(self.p_ang) * s * 0.9).astype(np.int32)
-        ok = (px >= 1) & (px < self.w - 1) & (py >= 1) & (py < self.h - 1)
-        if ok.any():
-            bright = ((0.15 + 1.6 * hh) * (0.6 + 0.4 * np.sin(self.p_tw + 9 * t)) * np.clip(rho * 3, 0, 1))[ok]
-            col = (0.55 + 0.45 * c2).astype(np.float32)
-            px, py = px[ok], py[ok]
-            for dx, dy, wgt in ((0, 0, 1.0), (1, 0, 0.5), (-1, 0, 0.5), (0, 1, 0.5), (0, -1, 0.5)):
-                np.add.at(img, (py + dy, px + dx), (bright * wgt)[:, None] * col)
-        # bloom: blur a quarter-size copy and add it back, for the neon glow
-        if self.w % 4 == 0 and self.h % 4 == 0:
-            from scipy.ndimage import uniform_filter
+        qc, qs = np.float32(0.45 * math.cos(q)), np.float32(0.45 * math.sin(q))
+        tun_c = (0.85 * c).astype(np.float32)
+        p_at, p_w = self._particles(t, travel, hh)
+        p_c = (0.55 + 0.45 * c2).astype(np.float32)
+        glow = self._glow(prof, tun_r, ripple, qc, qs, tun_c, p_at, p_w, p_c) if self.bloom else None
+        blits = self._texts(title, c)
+        boxes = _text_boxes(blits, w, h)
 
-            small = img[1::4, 1::4]  # a sample per 4x4 block is enough for a blur this wide
-            small = uniform_filter(np.maximum(small - 0.25, 0) * 0.9, size=(7, 7, 1), mode="constant")
-            img.reshape(self.h // 4, 4, self.w // 4, 4, 3)[...] += small[:, None, :, None, :]
-        # tone map
-        img = 1.0 - np.exp(-1.9 * img)
-        # text
+        out = np.empty((h, w, 3), np.uint8)
+        flat = out.reshape(-1, 3)
+        for y0 in range(0, h, BAND):
+            y1 = min(h, y0 + BAND)
+            a0, a1 = y0 * w, y1 * w
+            tun, tmp, ch = (b[: a1 - a0] for b in self.buf)
+            idx, tone = (b[: a1 - a0] for b in self.ibuf)
+            u = self.ubuf[: a1 - a0]
+            np.multiply(self.cosb[a0:a1], qc, out=tun)
+            np.multiply(self.sinb[a0:a1], qs, out=tmp)
+            tun += tmp
+            tun += np.float32(0.55)
+            ridx = self.ridx[a0:a1]
+            np.take(tun_r, ridx, out=tmp, mode="clip")
+            tun *= tmp
+            if ripple is not None:
+                np.multiply(self.rip[a0:a1], ripple, out=tmp)
+                np.copyto(idx, tmp, casting="unsafe")
+                idx += ridx  # may leave the table: take(mode="clip") below clamps it
+                ridx = idx
+            lo, hi = np.searchsorted(p_at, (a0, a1))
+            for j in range(3):
+                np.multiply(tun, tun_c[j], out=ch)
+                np.take(prof[j], ridx, out=tmp, mode="clip")
+                ch += tmp
+                ch[p_at[lo:hi] - a0] += p_w[lo:hi] * p_c[j]
+                if glow is not None:
+                    ch.reshape(-1, 4, w)[...] += glow[j, y0 // 4 : y1 // 4, None]
+                for (by0, by1, bx0, bx1), linear in boxes:  # text is blended in float, see below
+                    r0, r1 = max(by0, y0), min(by1, y1)
+                    if r1 > r0:
+                        linear[r0 - by0 : r1 - by0, :, j] = ch.reshape(-1, w)[r0 - y0 : r1 - y0, bx0:bx1]
+                ch *= np.float32(TONE_STEPS / TONE_MAX)
+                np.copyto(tone, ch, casting="unsafe")
+                np.take(_TONE, tone, out=u, mode="clip")
+                flat[a0:a1, j] = u
+
+        for (by0, by1, bx0, bx1), linear in boxes:
+            img = 1.0 - np.exp(-1.9 * linear)
+            for spr, x, y, alpha, col in blits:
+                self._blit(img, spr, x - bx0, y - by0, alpha, col)
+            out[by0:by1, bx0:bx1] = (np.clip(img, 0, 1) * 255).astype(np.uint8)
+        out[h - max(2, h // 180) :, : int(w * progress)] = (np.clip(0.35 + 0.65 * c, 0, 1) * 255).astype(np.uint8)
+        return out
+
+    def _particles(self, t: float, travel: float, hh: float) -> tuple[np.ndarray, np.ndarray]:
+        """A starfield flying outward, as sorted unique flat pixel indices and their brightness."""
+        w, h = self.w, self.h
+        s = min(w, h)
+        rho = (self.p_rho0 + self.p_spd * travel) % 1.08 + 0.02
+        px = (w / 2 + rho * self.p_cos * s * 0.9).astype(np.int32)
+        py = (h / 2 + rho * self.p_sin * s * 0.9).astype(np.int32)
+        ok = (px >= 1) & (px < w - 1) & (py >= 1) & (py < h - 1)
+        bright = ((0.15 + 1.6 * hh) * (0.6 + 0.4 * np.sin(self.p_tw + 9 * t)) * np.clip(rho * 3, 0, 1))[ok]
+        at = py[ok].astype(np.intp) * w + px[ok]
+        half = 0.5 * bright
+        at, inv = np.unique(np.concatenate([at, at + 1, at - 1, at + w, at - w]), return_inverse=True)
+        weights = np.concatenate([bright, half, half, half, half])
+        return at, np.bincount(inv, weights=weights, minlength=len(at)).astype(np.float32)
+
+    def _glow(self, prof, tun_r, ripple, qc, qs, tun_c, p_at, p_w, p_c) -> np.ndarray:
+        """Bloom for the neon look: a blurred quarter-size copy of the bright parts, (3, h / 4, w)."""
+        from scipy.ndimage import uniform_filter
+
+        w, hs, ws = self.w, self.h // 4, self.w // 4
+        idx = self.g_ridx
+        tun = np.take(tun_r, idx) * (0.55 + self.g_cosb * qc + self.g_sinb * qs)
+        if ripple is not None:
+            idx = np.clip(idx + (ripple * self.g_rip).astype(np.intp), 0, RSTEPS - 1)
+        small = np.take(prof, idx, axis=1) + tun * tun_c[:, None]
+        row, column = p_at // w, p_at % w
+        on = (row % 4 == 1) & (column % 4 == 1)
+        small[:, row[on] // 4 * ws + column[on] // 4] += p_w[on] * p_c[:, None]
+        small = (np.maximum(small - 0.25, 0) * np.float32(0.9)).reshape(3, hs, ws)
+        return np.repeat(uniform_filter(small, size=(1, 7, 7), mode="constant"), 4, axis=2)
+
+    def _texts(self, title: tuple[str, float] | None, c: np.ndarray) -> list[tuple]:
+        """What to write on this frame: (sprite, x, y, alpha, colour)."""
+        w, h, s = self.w, self.h, min(self.w, self.h)
+        blits = []
         if self.header is not None:
-            self._blit(img, self.header, (self.w - self.header.shape[1]) // 2, int(0.04 * self.h), 0.9)
+            blits.append((self.header, (w - self.header.shape[1]) // 2, int(0.04 * h), 0.9, 1.0))
         if title and title[0]:
             name, since = title
             name = name.upper()
             big = self._sprite(("big", name), name, int(s * 0.065))
             small = self._sprite(("small", name), name, int(s * 0.032), bold=False)
             fade = min(1.0, since / 0.8) * (1.0 - min(1.0, max(0.0, since - 7.0) / 1.2))
-            self._blit(img, big, int(0.06 * self.w), int(0.78 * self.h), fade, 0.75 + 0.25 * c)
-            self._blit(img, small, int(0.04 * self.w), int(0.915 * self.h), 0.85 * (1 - fade) + 0.15)
-        y0 = self.h - max(2, self.h // 180)
-        img[y0:, : int(self.w * progress)] = 0.35 + 0.65 * c
-        return (np.clip(img, 0, 1) * 255).astype(np.uint8)
+            blits.append((big, int(0.06 * w), int(0.78 * h), fade, 0.75 + 0.25 * c))
+            blits.append((small, int(0.04 * w), int(0.915 * h), 0.85 * (1 - fade) + 0.15, 1.0))
+        return [b for b in blits if b[3] > 0.01]
+
+
+def _text_boxes(blits: list[tuple], w: int, h: int) -> list[tuple[tuple[int, int, int, int], np.ndarray]]:
+    """The picture areas under the text, (y0, y1, x0, x1) with a float buffer each. Boxes that share rows
+    are merged, so overlapping texts are blended on top of each other."""
+    boxes: list[tuple[int, int, int, int]] = []
+    for y0, y1, x0, x1 in sorted((max(0, y), min(h, y + spr.shape[0]), max(0, x), min(w, x + spr.shape[1]))
+                                 for spr, x, y, _, _ in blits):
+        if y1 <= y0 or x1 <= x0:
+            continue
+        if boxes and y0 < boxes[-1][1]:
+            b = boxes.pop()
+            y0, y1, x0, x1 = b[0], max(b[1], y1), min(b[2], x0), max(b[3], x1)
+        boxes.append((y0, y1, x0, x1))
+    return [(b, np.empty((b[1] - b[0], b[3] - b[2], 3), np.float32)) for b in boxes]
 
 
 # ------------------------------------------------------------------------------------ top level
