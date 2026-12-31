@@ -37,6 +37,8 @@ It changes nothing and prints what to do under each `FIX` line.
 
 If the user has no mix yet and wants to see what this does, offer the demo: `DJ demo -o "/abs/path/out/demo"` builds and mixes four synthetic tracks, and `demo.mp3` with `demo.json` can then be rendered.
 
+`setup` and `demo` can take several minutes. Run them in the background, or with a timeout of 10 minutes, and say that it takes a while.
+
 ## 2. Render
 
 ```bash
@@ -47,7 +49,7 @@ Options:
 - `--mix-json`: the JSON report `automix mix` wrote next to the mix. It gives track titles, one colour per track (crossfaded during blends) and the drops for `--reel-auto`. Without it the video still works, with no titles.
 - `--format youtube | reel | square`: 1920x1080, 1080x1920 or 1080x1080. The default is `youtube`.
 - `--reel-auto --duration 30`: picks the most energetic drop and starts 8 bars before it. Use it for reels unless the user names a moment. A manual moment is `--start 1190 --duration 30`, in seconds.
-- `--title`: the header text (DJ name, event, session name).
+- `--title`: the header text (DJ name, event, session name). In a reel the header sits near the top edge, where Instagram and YouTube may cover it; for posting there, suggest leaving it out and adding a caption in the app.
 - `--palette neon | ice | fire | toxic`.
 - `--stills 4`: also saves 4 PNG frames, so you can look at the result without playing it.
 - `--fps 30` (default), `--workers N` (default: CPU cores - 1), `--preset` (x264, default `superfast`; `veryfast` gives somewhat smaller files for about twice the encoding time).

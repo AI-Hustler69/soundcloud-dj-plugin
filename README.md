@@ -42,7 +42,7 @@ It never downloads, records or rips audio, and never bypasses download gates. "F
 | Windows | `winget install Gyan.FFmpeg` |
 | Debian, Ubuntu | `sudo apt install ffmpeg` |
 
-You can run the same check yourself from a clone of this repository: `python3 automix/dj.py doctor` (`py -3 automix/dj.py doctor` on Windows).
+You can run the same check yourself from a clone of this repository: `python3 automix/dj.py doctor` (`py -3 automix/dj.py doctor` on Windows). A clone has its own Python environment, so the packages show as missing there until you run the same command with `setup`, even if the plugin already works.
 
 ## What to ask for
 
@@ -131,8 +131,10 @@ git clone https://github.com/AI-Hustler69/soundcloud-dj-plugin.git soundcloud-dj
 Register it with Claude Code:
 
 ```bash
-claude mcp add soundcloud -e SOUNDCLOUD_CLIENT_ID="$SOUNDCLOUD_CLIENT_ID" -e SOUNDCLOUD_CLIENT_SECRET="$SOUNDCLOUD_CLIENT_SECRET" -- node "$PWD/soundcloud-dj/dist/server.js"
+claude mcp add soundcloud -- node "$PWD/soundcloud-dj/dist/server.js"
 ```
+
+The server picks up the two [environment variables](#soundcloud-api-keys) from the shell that Claude Code was started in. Do not pass them with `-e NAME="$NAME"`: that writes the keys into a settings file as plain text.
 
 Other clients, such as Claude Desktop, take a `claude_desktop_config.json` entry like this:
 
@@ -150,6 +152,8 @@ Other clients, such as Claude Desktop, take a `claude_desktop_config.json` entry
   }
 }
 ```
+
+This file then holds your keys as plain text, so never share or commit it. Without the `env` part the server runs in [limited mode](#limited-mode-without-api-keys).
 
 The package is also ready to publish on npm as `soundcloud-dj-mcp`. Once it is published, you can use `"command": "npx", "args": ["-y", "soundcloud-dj-mcp"]` instead of a local path.
 

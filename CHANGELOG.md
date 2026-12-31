@@ -31,6 +31,7 @@ For people who try the plugin for the first time, and for sets that are not drum
 - **macOS:** the instructions named an ffmpeg without the filter that mixing needs. Homebrew's `ffmpeg-full` is now recommended and found without changing `PATH`.
 - Mixing a long set needs far less memory.
 - A mix can no longer overwrite one of its own input files.
+- Short loops (1 bar at drum & bass tempos) repeat when `bars` is given.
 - Mistakes in options, crate files and samples are found before the analysis and explained in one line, as are missing, broken, silent and too-short audio files.
 - A last track shorter than the blend into it, very long intros and samples placed after the end of the mix are handled.
 - **MCP server:** stalled connections end after 20 seconds, proxies written as `host:port` work, results found before a rate limit are kept, and network, proxy, login and server errors say what to do next.

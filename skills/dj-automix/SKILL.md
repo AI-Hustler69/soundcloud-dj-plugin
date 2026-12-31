@@ -38,7 +38,9 @@ It changes nothing. It prints one line per requirement, and under each `FIX` lin
 - **ffmpeg missing or without rubberband:** show the user the install command that `doctor` printed for their system, and ask before you run it. After installing, the terminal and Claude Code may need a restart so that they see it. Then run `DJ doctor` again.
 - **No SoundCloud API keys:** not a problem here. Do not ask for them.
 
-If a command fails, pass on its message: it says what to do. Do not work around it with another tool.
+If a command fails, pass on its message: it says what to do. Do not work around it with another tool. If a track is too short for the blends, offer a smaller `--bars` or leaving the track out.
+
+`setup`, `demo` and `mix` can take several minutes. Run them in the background, or with a timeout of 10 minutes, and tell the user that it takes a while.
 
 ## 2. No music at hand? Offer the demo
 
@@ -52,6 +54,8 @@ Then report as in step 5 and offer to mix the user's own files or to make a vide
 
 ## 3. Build the crate file
 
+The tool takes files, not folders. If the user names a folder, list the audio files in it, show them and ask for the order, or offer `--auto-order`.
+
 Write a crate JSON with the tracks **in play order**. Copy what you know from `dj-crate` / `get_track`; it overrides the tool's own estimates:
 
 ```json
@@ -62,7 +66,7 @@ Write a crate JSON with the tracks **in play order**. Copy what you know from `d
 ```
 
 - Only `path` is required. `bpm` tells the beat detection where to look, which settles half-time and double-time doubts. Leave out what you do not know; never guess it.
-- On Windows write paths with forward slashes (`C:/Users/me/Music/one.mp3`), because a single backslash is not valid in JSON.
+- On Windows write paths with forward slashes (`C:/Users/me/Music/one.mp3`), because a backslash has a special meaning in JSON.
 - Without metadata you can skip the file and use `--files` (step 4).
 
 ### Samples (optional)
@@ -75,7 +79,7 @@ If the user has samples (loops, horns, vocal shots, impacts, risers), use the ob
 
 Further fields:
 - `"align": "end"` lets a riser finish on the anchor;
-- `"bars": 8` makes a loop repeat for 8 bars;
+- `"bars": 8` makes a loop repeat for 8 bars. Give it for 1-bar loops at drum & bass tempos too, because files under 1.5 s otherwise count as one-shots;
 - `"gain_db": -6` sets the level (default −3);
 - `"kind": "loop"` or `"oneshot"` overrides auto-detection.
 
@@ -103,7 +107,7 @@ Options:
 
 The master is limited to that loudness under a -1.5 dBTP true-peak ceiling, and the MP3 is checked to stay under -1 dBTP after encoding.
 
-Write the output next to the user's files or in their project, not inside `${CLAUDE_PLUGIN_ROOT}`, which is replaced on update. For a long set, run the command in the background.
+Write the output next to the user's files or in their project, not inside `${CLAUDE_PLUGIN_ROOT}`, which is replaced on update.
 
 ## 5. Report back
 
@@ -113,7 +117,7 @@ Read the printed tracklist (also written to `mix.tracklist.txt`) and tell the us
 - the tracklist with timestamps, each track's tempo change in %, and the key relation of every transition (`adjacent`, `relative`, `clash`, …). If a key is marked as uncertain, say so and name the alternative it gives;
 - the **measured beat alignment** per transition (median over 4-bar parts). Within about ±5 ms is tight. Larger values mean the beat grid of that track is unreliable, so suggest checking it. If the tracklist names an "irregular passage", only part of the blend is off (often an intro effect that is not on the beat): mention it so the user listens to that spot;
 - the `Master:` line: loudness, true peak and the deepest limiter gain reduction. If a warning says the target was not reached, the tracks have sharp transients that more limiting would crush; say so;
-- every warning (for example a tempo change above 8 %, a tempo outside the expected range, or a track too short for the transition);
+- every warning (for example a tempo change above 8 %, or a tempo outside the expected range);
 - every sample with its time, type (loop or one-shot), tempo change and anchor;
 - the license note. It covers samples too: sample packs have their own licenses.
 
