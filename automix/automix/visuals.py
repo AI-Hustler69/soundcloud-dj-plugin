@@ -18,8 +18,10 @@ import math
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from collections import deque
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -175,15 +177,45 @@ class Plan:
 
 
 def load_plan(mix_json: str | Path | None, palette: str = "neon") -> Plan:
+    """The plan from the report of ``automix mix``, or from a hand-written JSON of the same shape."""
     hues = PALETTES.get(palette, PALETTES["neon"])
     if not mix_json:
         return Plan(tracks=[TrackSpan("", 0.0, hues[0])])
-    d = json.loads(Path(mix_json).read_text(encoding="utf-8"))
-    tracks = [TrackSpan(t["title"], float(t["first_downbeat"]) if i else 0.0, hues[i % len(hues)])
-              for i, t in enumerate(d.get("tracks", []))]
-    blends = [(float(t["start"]), float(t["end"])) for t in d.get("transitions", [])]
-    swaps = [float(t["bass_swap"]) for t in d.get("transitions", [])]
-    return Plan(tracks or [TrackSpan("", 0.0, hues[0])], blends, d.get("bpm"), swaps)
+    try:
+        d = json.loads(Path(mix_json).read_text(encoding="utf-8-sig"))  # -sig: Windows editors may add a BOM
+    except OSError as e:
+        raise AutomixError(f"The mix JSON could not be opened: {mix_json} ({e.strerror}).") from e
+    except UnicodeDecodeError as e:
+        raise AutomixError(f"The mix JSON is not UTF-8 text. Save it again as UTF-8: {mix_json}") from e
+    except json.JSONDecodeError as e:
+        raise AutomixError(f"The mix JSON has a typing error at line {e.lineno}, column {e.colno}: {e.msg}.") from e
+    rows = [d.get(key) or [] for key in ("tracks", "transitions")] if isinstance(d, dict) else [None, None]
+    if not all(isinstance(r, list) and all(isinstance(x, dict) for x in r) for r in rows):
+        raise AutomixError('The mix JSON must look like {"bpm": 174, "tracks": [{"title": "...", "first_downbeat": 0}], '
+                           '"transitions": [{"start": 200, "end": 222}]}.')
+    tracks, transitions = rows
+    if tracks and transitions and len(transitions) != len(tracks) - 1:
+        raise AutomixError(f"The mix JSON has {len(tracks)} tracks and {len(transitions)} transitions. List one transition "
+                           f"for every change of track ({len(tracks) - 1}), or leave the transitions out.")
+
+    def seconds(entry: dict, key: str, what: str) -> float:
+        try:
+            v = float(entry[key])
+        except (KeyError, TypeError, ValueError):
+            v = math.nan
+        if not math.isfinite(v):
+            raise AutomixError(f'The mix JSON needs "{key}" in seconds, for example 205.5, for {what}.')
+        return v
+
+    spans = [TrackSpan(" ".join(str(t.get("title") or "").split()),
+                       seconds(t, "first_downbeat", f"track {i + 1}") if i else 0.0, hues[i % len(hues)])
+             for i, t in enumerate(tracks)]
+    blends = [(seconds(t, "start", f"transition {i + 1}"), seconds(t, "end", f"transition {i + 1}"))
+              for i, t in enumerate(transitions)]
+    swaps = [seconds(t, "bass_swap", f"transition {i + 1}")  # optional: only --reel-auto uses it
+             for i, t in enumerate(transitions) if t.get("bass_swap") is not None]
+    bpm = seconds(d, "bpm", "the mix") if d.get("bpm") else None
+    return Plan(spans or [TrackSpan("", 0.0, hues[0])], blends, bpm, swaps)
 
 
 def pick_reel_window(plan: Plan, feats: Features, duration: float) -> float:
@@ -219,35 +251,121 @@ def _hsv(h: float, s: float, v: float) -> np.ndarray:
     return np.array([(v, t, p), (q, v, p), (p, v, t), (p, q, v), (t, p, v), (v, p, q)][i], dtype=np.float32)
 
 
-def _font(size: int, bold: bool = True):
+# In order of preference. The first ones cover Latin, Greek and Cyrillic; the others are there for Japanese,
+# Chinese and Korean titles. Pillow looks up plain names in the font folders of the system.
+_FONTS = {
+    True: ["arialbd.ttf", "Arial Bold.ttf", "DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf", "NotoSans-Bold.ttf",
+           "segoeuib.ttf"],
+    False: ["arial.ttf", "Arial.ttf", "DejaVuSans.ttf", "LiberationSans-Regular.ttf", "NotoSans-Regular.ttf",
+            "segoeui.ttf"],
+}
+_FONTS_CJK = ["Arial Unicode.ttf", "NotoSansCJK-Bold.ttc", "NotoSansCJK-Regular.ttc", "YuGothB.ttc", "msgothic.ttc",
+              "msyhbd.ttc", "malgunbd.ttf", "wqy-zenhei.ttc", "fonts-japanese-gothic.ttf"]
+_FONT_DIRS = ["", "C:/Windows/Fonts/", "/Library/Fonts/", "/System/Library/Fonts/Supplemental/",
+              "/usr/share/fonts/truetype/dejavu/", "/usr/share/fonts/truetype/liberation/"]
+
+
+@lru_cache(maxsize=256)
+def _load_font(file: str | None, size: int):
     from PIL import ImageFont
 
-    names = (["arialbd.ttf", "Arial Bold.ttf", "DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf"] if bold
-             else ["arial.ttf", "Arial.ttf", "DejaVuSans.ttf", "LiberationSans-Regular.ttf"])
-    dirs = ["", "C:/Windows/Fonts/", "/Library/Fonts/", "/System/Library/Fonts/Supplemental/",
-            "/usr/share/fonts/truetype/dejavu/", "/usr/share/fonts/truetype/liberation/"]
-    for n in names:
-        for d in dirs:
-            try:
-                return ImageFont.truetype(d + n, size)
-            except OSError:
-                continue
-    return ImageFont.load_default(size)
+    return ImageFont.truetype(file, size) if file else ImageFont.load_default(size)
 
 
-def _text_sprite(text: str, size: int, bold: bool = True, max_w: int | None = None) -> np.ndarray:
-    """White text with a soft shadow as a float32 (h, w, 2) array: [:, :, 0] text, [:, :, 1] shadow."""
+@lru_cache(maxsize=None)
+def _font_file(name: str) -> str | None:
+    for d in _FONT_DIRS:
+        try:
+            _load_font(d + name, 20)
+            return d + name
+        except OSError:
+            continue
+    return None
+
+
+@lru_cache(maxsize=4096)
+def _has_glyph(file: str | None, ch: str) -> bool:
+    font = _load_font(file, 20)
+    return bytes(font.getmask(ch)) != bytes(font.getmask("\U0010ffff"))  # never a character: the font's empty box
+
+
+def _drawable(text: str, bold: bool = True) -> tuple[str, str | None, str]:
+    """(text, font file, what was left out): the text on one line, in the installed font that has most of its
+    characters. A missing one becomes its plain form (a styled letter turns into a normal one) or is dropped,
+    as emoji are, because it would show as an empty box."""
+    text = " ".join(unicodedata.normalize("NFC", str(text or "")).split())
+    text = "".join(ch for ch in text if unicodedata.category(ch)[0] != "C" and not "\ufe00" <= ch <= "\ufe0f")
+    best = None
+    for name in _FONTS[bold] + _FONTS_CJK + [None]:
+        file = _font_file(name) if name else None
+        if name and not file:
+            continue
+        out, missing = [], []
+        for ch in text:
+            plain = ch if _has_glyph(file, ch) else "".join(
+                p for p in unicodedata.normalize("NFKD", ch) if not unicodedata.combining(p) and _has_glyph(file, p))
+            out.append(plain)
+            if not plain:
+                missing.append(ch)
+        if best is None or len(missing) < len(best[2]):
+            best = (" ".join("".join(out).split()), file, "".join(missing))
+        if not any(unicodedata.category(ch)[0] == "L" for ch in missing):  # only emoji and the like: good enough
+            break
+    return best
+
+
+def _in_two(text: str, font, max_w: int) -> list[str] | None:
+    """The text on two lines that fit, broken between artist and title if possible, else evenly."""
+    for sep in (" - ", " – ", " — "):
+        a, found, b = text.partition(sep)
+        if found and max(font.getlength(a), font.getlength(b)) <= max_w:
+            return [a, b]
+    cuts = [(text[:i].strip(), text[i:].strip()) for i, ch in enumerate(text) if ch == " "]
+    if not cuts:  # scripts without spaces
+        cuts = [(text[:i], text[i:]) for i in range(1, len(text))]
+    best = min(cuts, key=lambda c: max(map(font.getlength, c)), default=None)
+    return list(best) if best and max(map(font.getlength, best)) <= max_w else None
+
+
+def _shortened(text: str, font, max_w: int, lines: int) -> list[str]:
+    """As many words as fit on the lines, with an ellipsis at the end."""
+    out = []
+    for left in range(lines, 0, -1):
+        n = len(text)
+        while n > 1 and font.getlength(text[:n].rstrip() + ("" if left > 1 else "...")) > max_w:
+            n -= 1
+        if left > 1:
+            space = text.rfind(" ", 0, n + 1)
+            n = space if space > 0 else n
+        out.append(text[:n].strip() + ("" if left > 1 else "..."))
+        text = text[n:].strip()
+    return out
+
+
+def _text_sprite(text: str, size: int, bold: bool = True, max_w: int | None = None, lines: int = 1,
+                 align: str = "left") -> np.ndarray:
+    """White text with a soft shadow as a float32 (h, w, 2) array: [:, :, 0] text, [:, :, 1] shadow.
+
+    Text wider than ``max_w`` gets a smaller font, then a second line (if ``lines`` is 2), then an ellipsis."""
     from PIL import Image, ImageDraw, ImageFilter
 
-    font = _font(size, bold)
-    while max_w and size > 10 and font.getlength(text) > max_w:
-        size = int(size * 0.92)
-        font = _font(size, bold)
-    l, t, r, b = font.getbbox(text)
+    text, file, _ = _drawable(text, bold)
+    if not text:
+        return np.zeros((1, 1, 2), np.float32)
+    font, rows = _load_font(file, size), [text]
+    if max_w and font.getlength(text) > max_w:
+        steps = [int(size * 0.92 ** i) for i in range(9)]  # down to about half
+        fits = ([(z, [text]) for z in steps[1:5] if _load_font(file, z).getlength(text) <= max_w]
+                or [(z, r) for z in steps if lines > 1 and (r := _in_two(text, _load_font(file, z), max_w))])
+        size = fits[0][0] if fits else steps[8 if lines > 1 else 4]
+        font = _load_font(file, size)
+        rows = fits[0][1] if fits else _shortened(text, font, max_w, lines)
+    text, gap = "\n".join(rows), size // 5
+    l, t, r, b = ImageDraw.Draw(Image.new("L", (1, 1))).multiline_textbbox((0, 0), text, font=font, spacing=gap, align=align)
     pad = max(4, size // 4)
     w, h = int(r - l) + 2 * pad, int(b - t) + 2 * pad
     txt = Image.new("L", (max(1, w), max(1, h)), 0)
-    ImageDraw.Draw(txt).text((pad - l, pad - t), text, font=font, fill=255)
+    ImageDraw.Draw(txt).multiline_text((pad - l, pad - t), text, font=font, fill=255, spacing=gap, align=align)
     shadow = txt.filter(ImageFilter.GaussianBlur(max(2, size // 8)))
     return np.stack([np.asarray(txt, np.float32) / 255, np.asarray(shadow, np.float32) / 255], axis=2)
 
@@ -300,11 +418,12 @@ class Renderer:
         self.ibuf = [np.empty(n, np.intp) for _ in range(2)]
         self.ubuf = np.empty(n, np.uint8)
         self.sprites: dict[tuple, np.ndarray] = {}
-        self.header = _text_sprite(header, int(s * 0.045), max_w=int(w * 0.9)) if header else None
+        self.header = (_text_sprite(header, int(s * 0.045), max_w=int(w * 0.9), lines=2, align="center")
+                       if header else None)
 
-    def _sprite(self, key, text, size, bold=True):
+    def _sprite(self, key, text, size, bold=True, lines=1):
         if key not in self.sprites:
-            self.sprites[key] = _text_sprite(text, size, bold, max_w=int(self.w * 0.86))
+            self.sprites[key] = _text_sprite(text, size, bold, max_w=int(self.w * 0.86), lines=lines)
         return self.sprites[key]
 
     @staticmethod
@@ -441,10 +560,11 @@ class Renderer:
         if title and title[0]:
             name, since = title
             name = name.upper()
-            big = self._sprite(("big", name), name, int(s * 0.065))
+            big = self._sprite(("big", name), name, int(s * 0.065), lines=2)
             small = self._sprite(("small", name), name, int(s * 0.032), bold=False)
             fade = min(1.0, since / 0.8) * (1.0 - min(1.0, max(0.0, since - 7.0) / 1.2))
-            blits.append((big, int(0.06 * w), int(0.78 * h), fade, 0.75 + 0.25 * c))
+            up = max(0, big.shape[0] - int(s * 0.11))  # a second line grows upwards, away from the small title
+            blits.append((big, int(0.06 * w), int(0.78 * h) - up, fade, 0.75 + 0.25 * c))
             blits.append((small, int(0.04 * w), int(0.915 * h), 0.85 * (1 - fade) + 0.15, 1.0))
         return [b for b in blits if b[3] > 0.01]
 
@@ -571,6 +691,10 @@ def render_visuals(audio_path: str, out: str, fmt: str = "youtube", mix_json: st
            "-map", "0:v", "-map", "1:a", "-vf", vf, "-c:v", "libx264", "-preset", preset, "-crf", str(crf), *colour,
            "-c:a", "aac", "-b:a", "320k", "-movflags", "+faststart", "-shortest", str(part)]
     workers = min(max(1, workers or (os.cpu_count() or 2) - 1), 61)  # 61: the most Windows allows
+    lost = "".join(dict.fromkeys(ch for text in [header, *(tr.title for tr in plan.tracks)] for ch in _drawable(text)[2]))
+    if lost:
+        print(f"note: no font on this computer has these characters, so the video leaves them out: {lost}",
+              file=sys.stderr, flush=True)
     batches = [jobs[a : a + BATCH] for a in range(0, nfr, BATCH)]
     still_at = sorted(set(np.linspace(nfr * 0.1, nfr * 0.9, stills).astype(int).tolist())) if stills else []
     still_paths: list[str] = []

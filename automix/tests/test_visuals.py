@@ -10,8 +10,8 @@ import pytest
 import soundfile as sf
 
 from automix.ffmpeg import AutomixError
-from automix.visuals import (ANALYSIS_SR, RMAX, RSTEPS, Features, Plan, Renderer, TrackSpan, _bounded_map, _hsv,
-                             analyse, load_plan, pick_reel_window, render_visuals)
+from automix.visuals import (ANALYSIS_SR, RMAX, RSTEPS, Features, Plan, Renderer, TrackSpan, _bounded_map, _drawable,
+                             _has_glyph, _hsv, _text_sprite, analyse, load_plan, pick_reel_window, render_visuals)
 
 FPS = 30
 SR = ANALYSIS_SR
@@ -89,6 +89,60 @@ def test_plan_colours_and_titles_follow_the_mix(tmp_path):
     t, since = plan.title_at(26.0)
     assert t == "Beta" and since == pytest.approx(1.0)
     assert load_plan(None).title_at(5.0) == ("", 5.0)
+
+
+def test_a_hand_written_mix_json_is_forgiving(tmp_path):
+    p = tmp_path / "m.json"
+    d = {"tracks": [{"title": " One\nmore\tline "}, {"first_downbeat": "200.5"}],
+         "transitions": [{"start": 200.5, "end": 222}]}  # no bpm, no bass_swap, no second title
+    p.write_text(json.dumps(d), encoding="utf-8-sig")  # with a BOM, as Windows editors save it
+    plan = load_plan(p)
+    assert [t.title for t in plan.tracks] == ["One more line", ""]
+    assert plan.tracks[1].start == 200.5 and plan.bass_swaps == [] and plan.bpm is None
+
+
+@pytest.mark.parametrize("text,message", [
+    ("[]", "must look like"),
+    ('{"tracks": ["One"]}', "must look like"),
+    ('{"tracks": [}', "line 1"),
+    ('{"tracks": [{"title": "a"}, {"title": "b"}]}', '"first_downbeat" in seconds.*track 2'),
+    ('{"tracks": [{}, {"first_downbeat": 9}, {"first_downbeat": 20}], "transitions": [{"start": 20, "end": 25}]}',
+     "3 tracks and 1 transitions"),
+    ('{"tracks": [{}, {"first_downbeat": 9}], "transitions": [{"start": "3:25", "end": 25}]}', '"start" in seconds'),
+])
+def test_a_wrong_mix_json_is_explained(tmp_path, text, message):
+    p = tmp_path / "m.json"
+    p.write_text(text, encoding="utf-8")
+    with pytest.raises(AutomixError, match=message):
+        load_plan(p)
+
+
+def test_mix_json_that_is_missing_or_not_utf8(tmp_path):
+    with pytest.raises(AutomixError, match="could not be opened"):
+        load_plan(tmp_path / "nope.json")
+    (tmp_path / "m.json").write_text("{}", encoding="utf-16")
+    with pytest.raises(AutomixError, match="UTF-8"):
+        load_plan(tmp_path / "m.json")
+
+
+@pytest.mark.parametrize("text", ["Short", "Artist - Title (Someone Remix) " * 2, "Artist - Title (Someone Remix) " * 9,
+                                  "W" * 200])
+def test_long_titles_stay_inside_the_picture_and_readable(text):
+    size, max_w = 35, 464
+    one = _text_sprite("Short", size, max_w=max_w, lines=2)
+    spr = _text_sprite(text, size, max_w=max_w, lines=2)
+    assert spr.shape[1] <= max_w + 2 * (size // 4) + 2
+    assert spr.shape[0] <= 2.6 * one.shape[0]  # two lines at most
+    ink = np.flatnonzero(spr[:, :, 0].max(axis=1) > 0.5)
+    assert ink[-1] - ink[0] >= (12 if text == "Short" else 0.55 * size)
+
+
+def test_characters_without_a_glyph_are_left_out_not_drawn_as_boxes():
+    text, file, lost = _drawable("Drift\n\U0001f525 \ufe0f(Remix)\u200d")
+    assert text == "Drift (Remix)" and lost == "\U0001f525"
+    assert _has_glyph(file, "A") and not _has_glyph(file, "\U0001f525")
+    assert _drawable("P\u0159\u00edli\u0161")[0] in ("P\u0159\u00edli\u0161", "Prilis")  # Czech, or its plain form
+    assert _text_sprite("\U0001f525", 35).max() == 0  # nothing left to draw: no crash
 
 
 def test_reel_window_starts_eight_bars_before_the_strongest_drop():
