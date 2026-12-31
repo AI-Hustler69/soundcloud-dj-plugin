@@ -139,6 +139,17 @@ def test_the_output_never_overwrites_an_input(wavs, capsys):
     assert one.read_bytes() == before
 
 
+def test_an_output_that_cannot_work_is_refused(wavs, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setattr(cli.os, "access", lambda *a, **k: False)
+        with pytest.raises(cli.AutomixError, match="write-protected"):
+            cli._check_output(str(wavs / "out/mix"), True, [])
+    with monkeypatch.context() as m:
+        m.setattr(sys, "platform", "win32")
+        with pytest.raises(cli.AutomixError, match="Windows does not allow : in a file name"):
+            cli._check_output(str(wavs / "Set: One"), True, [])
+
+
 # ---------------------------------------------------------------- a good run, with the slow parts replaced
 
 @pytest.fixture
@@ -180,6 +191,11 @@ def test_the_tracklist_prints_on_a_legacy_windows_code_page(wavs, stubbed, monke
     assert cli.main(["mix", "--crate", crate, "-o", str(wavs / "out/mix"), "--no-mp3"]) == 0
     sys.stdout.flush()
     assert "Привет → Two" in raw.getvalue().decode("utf-8")
+
+
+def test_a_file_name_that_is_not_utf8_does_not_stop_the_tracklist():
+    assert cli._title("caf\udce9.wav") == "caf?"
+    assert cli._title("Привет.wav") == "Привет"
 
 
 def test_a_file_that_cannot_be_written_is_explained(wavs, stubbed, monkeypatch, capsys):

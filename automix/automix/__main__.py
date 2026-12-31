@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import sys
 from pathlib import Path
 
@@ -60,6 +61,11 @@ def _load_crate(path: str) -> tuple[list[dict], list[dict]]:
     return tracks, samples
 
 
+def _title(path: str) -> str:
+    """The file name; bytes in it that are not UTF-8 (old ZIP files) become "?", or no text file could hold them."""
+    return Path(path).stem.encode("utf-8", "replace").decode("utf-8")
+
+
 def _is_number(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
@@ -110,6 +116,9 @@ def _check_mix_options(args) -> None:
 def _check_output(out: str, mp3: bool, inputs: list[str]) -> None:
     """The result must not replace a file it is made from, and its folder must exist or be creatable."""
     paths = list(output_paths(out, mp3).values())
+    bad = [c for c in '<>:"|?*' if c in paths[0].name]
+    if sys.platform == "win32" and bad:  # a colon would even hide the mix inside another file, without an error
+        raise AutomixError(f"Windows does not allow {' '.join(bad)} in a file name. Choose another name with -o.")
     for src in inputs:
         for dst in paths:
             if dst.exists() and dst.samefile(expand_home(src)):
@@ -118,6 +127,8 @@ def _check_output(out: str, mp3: bool, inputs: list[str]) -> None:
         paths[0].parent.mkdir(parents=True, exist_ok=True)
     except OSError as e:
         raise AutomixError(f"the output folder {paths[0].parent} cannot be created: {e.strerror or e}.") from e
+    if not os.access(paths[0].parent, os.W_OK):
+        raise AutomixError(f"the output folder {paths[0].parent} is write-protected. Choose another one with -o.")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -204,7 +215,7 @@ def _run(argv: list[str] | None = None) -> int:
         inputs = [it["path"] for it in items]
     else:
         _check_mix_options(args)
-        items, sample_items = _load_crate(args.crate) if args.crate else ([{"path": f, "title": Path(f).stem} for f in args.files], [])
+        items, sample_items = _load_crate(args.crate) if args.crate else ([{"path": f, "title": _title(f)} for f in args.files], [])
         bpm_range = tuple(args.bpm_range)
         out, bars, bpm, auto, mp3 = args.out, args.bars, args.bpm, args.auto_order, not args.no_mp3
         inputs = [it["path"] for it in items + sample_items]
