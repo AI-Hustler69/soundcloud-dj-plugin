@@ -167,7 +167,7 @@ def _run(argv: list[str] | None = None) -> int:
     v.add_argument("--fps", type=int, default=30)
     v.add_argument("--stills", type=int, default=0, help="also save N preview PNGs")
     v.add_argument("--workers", type=int, help="render processes (default: CPU cores - 1)")
-    v.add_argument("--preset", default="veryfast", help="x264 preset (slower = smaller file)")
+    v.add_argument("--preset", default="superfast", help="x264 preset (slower = smaller file)")
 
     d = sub.add_parser("demo", help="generate synthetic tracks and mix them (no third-party audio)")
     d.add_argument("-o", "--out", default="out/demo/mix")
