@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "claude/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  server:
+    name: MCP server (${{ matrix.os }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node: [20, 24]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+      - name: The bundled server starts and lists its tools without keys
+        run: npm run list-tools
+      - name: dist/ matches the sources
+        run: git diff --exit-code -- dist
+
+  automix:
+    name: automix (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, python: "3.11" }
+          - { os: ubuntu-latest, python: "3.14" }
+          - { os: windows-latest, python: "3.13" }
+          - { os: macos-latest, python: "3.13" }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7 # dj.py doctor checks for Node
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: automix/requirements*.txt
+
+      - name: ffmpeg (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: ffmpeg (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg-full # not put on PATH: automix has to find it, as on a user's Mac
+      - name: ffmpeg (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          curl -fsSL --retry 3 -o ffmpeg.zip https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip
+          echo "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd  ffmpeg.zip" | sha256sum -c -
+          7z x -y -o"$RUNNER_TEMP/ffmpeg" ffmpeg.zip > /dev/null
+          rm ffmpeg.zip
+          cygpath -w "$RUNNER_TEMP/ffmpeg/ffmpeg-9.1-essentials_build/bin" >> "$GITHUB_PATH"
+
+      - run: python -m pip install -r automix/requirements-dev.txt
+      - name: Tests
+        working-directory: automix
+        run: python -m pytest -q --durations=10 tests
+
+      # What a newcomer does, in folders with spaces and with output going through a pipe.
+      - name: Setup, demo mix and reel through dj.py
+        run: |
+          set -o pipefail
+          data="$RUNNER_TEMP/plugin data"
+          out="$RUNNER_TEMP/my mixes"
+          python automix/dj.py --data "$data" setup | cat
+          python automix/dj.py --data "$data" demo -o "$out/demo mix" | cat
+          python automix/dj.py --data "$data" visuals "$out/demo mix.mp3" --mix-json "$out/demo mix.json" \
+            --format reel --reel-auto --duration 6 --title "DEMO" --stills 1 -o "$out/reel.mp4" | cat
+          ls -l "$out"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: demo-${{ matrix.os }}-${{ matrix.python }}
+          path: |
+            ${{ runner.temp }}/my mixes/*.txt
+            ${{ runner.temp }}/my mixes/*.png
+            ${{ runner.temp }}/my mixes/reel.mp4
+          retention-days: 7
