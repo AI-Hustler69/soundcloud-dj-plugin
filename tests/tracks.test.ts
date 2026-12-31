@@ -118,6 +118,11 @@ describe("free-download labels", () => {
     ["https://ffm.to/x", "Stream / Download"],
     ["https://www.beatport.com/track/x/1", "Not free"],
     ["https://hypeddit.com/x", "Buy or download"],
+    ["https://lnk.to/x", "Not a free download"],
+    ["https://hypeddit.com/x", "No free download"],
+    ["https://lnk.to/x", "Isn’t available for free"],
+    ["https://lnk.to/x", "Stream for free"],
+    ["https://lnk.to/x", "Listen free on Spotify"],
   ])("does not call a paid link free: %s %s", (url, title) => {
     expect(offer(url, title)).toBe("none");
   });
@@ -125,6 +130,8 @@ describe("free-download labels", () => {
   it.each([
     ["https://artist.bandcamp.com/track/x", "Free DL", "external_link"],
     ["https://artist.bandcamp.com/track/x", "Buy / Free Download", "external_link"],
+    ["https://lnk.to/x", "Stream / Free DL", "external_link"],
+    ["https://lnk.to/x", "Not on Spotify - Free Download", "external_link"],
     ["https://www.dropbox.com/s/x", "Download", "external_link"],
     ["https://hypeddit.com/x", "Download", "gated_external_link"],
     ["https://ffm.to/x", "Free download", "gated_external_link"],

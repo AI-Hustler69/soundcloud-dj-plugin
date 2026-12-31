@@ -28,9 +28,10 @@ const STORE_HOSTS = [
 ];
 
 const FREE_RE = /\b(free|gratis|freebies?|freedl|freedownload)\b/i;
-const NOT_FREE_RE = /\b(not|isn['’]?t|non|no longer)[\s-]+(for[\s-]+)?free\b/i;
+const NOT_FREE_RE = /\b(no|not|isn['’]?t|non|no longer)[\s-]+((available|for|an?)[\s-]+)*free\b/i;
 const DOWNLOAD_RE = /\b(download|dl)\b/i;
 const PAID_RE = /\b(buy|purchase|stream)\b/i;
+const LISTEN_RE = /\b(stream|listen)\b/i;
 
 /**
  * "Download on Beatport" is a purchase, so the title must say "free". A bare
@@ -38,7 +39,8 @@ const PAID_RE = /\b(buy|purchase|stream)\b/i;
  */
 function isLabelledFree(title: string, host: string): boolean {
   if (NOT_FREE_RE.test(title)) return false;
-  if (FREE_RE.test(title)) return true;
+  // "Stream free on Spotify" offers listening, not a download.
+  if (FREE_RE.test(title)) return !LISTEN_RE.test(title) || /download|\bdl\b|freedl/i.test(title);
   return DOWNLOAD_RE.test(title) && !PAID_RE.test(title) && hostMatches(host, [...FILE_HOSTS, ...DOWNLOAD_GATE_HOSTS]);
 }
 
