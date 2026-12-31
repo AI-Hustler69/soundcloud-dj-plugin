@@ -155,6 +155,20 @@ def test_characters_without_a_glyph_are_left_out_not_drawn_as_boxes():
     assert _text_sprite("\U0001f525", 35).max() == 0  # nothing left to draw: no crash
 
 
+def test_a_missing_letter_takes_its_vowel_signs_along(monkeypatch):
+    monkeypatch.setattr("automix.visuals._has_glyph", lambda file, ch: ch in " Mix\u0e31\u0e35")
+    assert _drawable("\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35 Mix")[0] == "Mix"  # Thai signs without their letters
+
+
+def test_a_font_without_an_empty_box_keeps_the_spaces(monkeypatch):
+    class Blank:
+        def getmask(self, ch):
+            return b"" if ch in " \U0010ffff" else ch.encode()
+
+    monkeypatch.setattr("automix.visuals._load_font", lambda file, size: Blank())
+    assert _has_glyph("blank-notdef.ttf", " ") and _has_glyph("blank-notdef.ttf", "A")
+
+
 def test_reel_window_starts_eight_bars_before_the_strongest_drop():
     plan = Plan(tracks=[TrackSpan("a", 0, 0.1)], bpm=174.0, bass_swaps=[30.0, 60.0])
     n = 100 * FPS
@@ -319,6 +333,19 @@ def test_the_audio_file_is_never_the_output(tmp_path):
     with pytest.raises(AutomixError, match="overwrite"):
         render_visuals(wav, wav, workers=1)
     assert open(wav, "rb").read() == before
+
+
+def test_places_that_cannot_be_written_are_named(tmp_path):
+    wav = _wav(tmp_path)
+    (tmp_path / "folder").mkdir()
+    with pytest.raises(AutomixError, match="is a folder"):
+        render_visuals(wav, str(tmp_path / "folder"), workers=1)
+    with pytest.raises(AutomixError, match="could not be created"):
+        render_visuals(wav, str(tmp_path / "a.wav" / "x.mp4"), workers=1)
+    (tmp_path / "x_still_1.png").mkdir()
+    with pytest.raises(AutomixError, match="x_still_1.png could not be written"):
+        render_visuals(wav, str(tmp_path / "x.mp4"), fmt="square", workers=1, duration=0.2, stills=1)
+    assert not list(tmp_path.glob("*.mp4"))
 
 
 def test_an_encoder_error_shows_its_reason_and_keeps_the_old_video(tmp_path):

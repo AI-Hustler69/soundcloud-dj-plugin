@@ -285,6 +285,8 @@ def _font_file(name: str) -> str | None:
 
 @lru_cache(maxsize=4096)
 def _has_glyph(file: str | None, ch: str) -> bool:
+    if ch == " ":  # some fonts have a blank instead of an empty box
+        return True
     font = _load_font(file, 20)
     return bytes(font.getmask(ch)) != bytes(font.getmask("\U0010ffff"))  # never a character: the font's empty box
 
@@ -302,6 +304,10 @@ def _drawable(text: str, bold: bool = True) -> tuple[str, str | None, str]:
             continue
         out, missing = [], []
         for ch in text:
+            if missing and not out[-1] and unicodedata.category(ch)[0] == "M":
+                out.append("")  # an accent or vowel sign goes with the letter it belongs to
+                missing.append(ch)
+                continue
             plain = ch if _has_glyph(file, ch) else "".join(
                 p for p in unicodedata.normalize("NFKD", ch) if not unicodedata.combining(p) and _has_glyph(file, p))
             out.append(plain)
@@ -684,6 +690,8 @@ def render_visuals(audio_path: str, out: str, fmt: str = "youtube", mix_json: st
     target = Path(out)
     if target.exists() and Path(audio_path).exists() and target.samefile(audio_path):
         raise AutomixError("The video would overwrite the audio file. Choose another name with -o.")
+    if target.is_dir():
+        raise AutomixError(f"{target} is a folder. Give the video a file name with -o, for example {target / 'video.mp4'}.")
     (ow, oh), (w, h) = FORMATS[fmt]
     plan = load_plan(mix_json, palette)
     feats = analyse(decode(audio_path), fps)
@@ -699,7 +707,11 @@ def render_visuals(audio_path: str, out: str, fmt: str = "youtube", mix_json: st
                            f"at {start:.1f} s. Choose an earlier --start or a longer --duration.")
     jobs = _frame_jobs(plan, feats, f0, nfr, total)
 
-    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise AutomixError(f"The folder {target.parent} could not be created ({e.strerror}). "
+                           "Choose another place with -o.") from e
     part = target.with_name(f"{target.stem}.part{target.suffix}")  # renamed when finished: no broken video is left
     if crf is None:  # measured: superfast at 22 looks as good as veryfast at 20 for half the CPU, 20 % more bytes
         crf = 22 if preset in ("superfast", "ultrafast") else 20
@@ -741,7 +753,10 @@ def render_visuals(audio_path: str, out: str, fmt: str = "youtube", mix_json: st
 
                         fr = np.frombuffer(data, np.uint8, count=frame_bytes, offset=(si - done) * frame_bytes)
                         p = str(target.with_suffix("")) + f"_still_{len(still_paths) + 1}.png"
-                        Image.fromarray(fr.reshape(h, w, 3)).resize((ow, oh), Image.LANCZOS).save(p)
+                        try:
+                            Image.fromarray(fr.reshape(h, w, 3)).resize((ow, oh), Image.LANCZOS).save(p)
+                        except OSError as e:
+                            raise AutomixError(f"The preview picture {p} could not be written ({e.strerror or e}).") from e
                         still_paths.append(p)
                 done += len(data) // frame_bytes
                 if progress:
