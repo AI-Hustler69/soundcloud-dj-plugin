@@ -175,12 +175,13 @@ def test_render_reel_end_to_end(tmp_path, workers):
     res = render_visuals(str(wav), str(out), fmt="reel", header="TEST", stills=2, workers=workers,
                          start=0.5, duration=3.0)
     assert res.frames == 90 and res.size == (1080, 1920) and len(res.stills) == 2
-    probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,width,height",
+    probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,width,height,color_space,color_range",
                             "-show_entries", "format=duration", "-of", "json", str(out)],
                            capture_output=True, text=True, check=True)
     info = json.loads(probe.stdout)
     v = [s for s in info["streams"] if s["codec_type"] == "video"][0]
     assert (v["width"], v["height"]) == (1080, 1920)
+    assert (v["color_space"], v["color_range"]) == ("bt709", "tv")
     assert any(s["codec_type"] == "audio" for s in info["streams"])
     assert float(info["format"]["duration"]) == pytest.approx(3.0, abs=0.15)
 
@@ -200,6 +201,19 @@ def _wav(tmp_path, seconds=2.0):
 def test_bad_arguments_are_explained(tmp_path, options, message):
     with pytest.raises(AutomixError, match=message):
         render_visuals(_wav(tmp_path), str(tmp_path / "x.mp4"), workers=1, **options)
+
+
+def test_the_video_has_the_colours_that_were_drawn(tmp_path, monkeypatch):
+    green = np.full((540, 540, 3), (64, 255, 38), np.uint8)
+    monkeypatch.setattr(Renderer, "frame", lambda self, *job: green)
+    out = tmp_path / "x.mp4"
+    render_visuals(_wav(tmp_path), str(out), fmt="square", workers=1, duration=0.2)
+    # decode the way a player does: BT.709, as the file says
+    rgb = subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), "-frames:v", "1", "-vf",
+                          "scale=in_color_matrix=bt709:in_range=tv,format=rgb24", "-f", "rawvideo", "-"],
+                         capture_output=True, check=True).stdout
+    pixel = np.frombuffer(rgb, np.uint8).reshape(1080, 1080, 3)[540, 540].astype(int)
+    assert np.abs(pixel - (64, 255, 38)).max() <= 4, pixel
 
 
 def test_a_missing_or_unreadable_audio_file_is_named(tmp_path):

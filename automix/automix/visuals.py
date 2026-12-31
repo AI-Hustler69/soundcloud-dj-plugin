@@ -563,10 +563,12 @@ def render_visuals(audio_path: str, out: str, fmt: str = "youtube", mix_json: st
 
     target.parent.mkdir(parents=True, exist_ok=True)
     part = target.with_name(f"{target.stem}.part{target.suffix}")  # renamed when finished: no broken video is left
-    vf = f"scale={ow}:{oh}:flags=lanczos,format=yuv420p"
+    # HD players expect BT.709 colours; ffmpeg would convert with BT.601 and leave the file untagged
+    vf = f"scale={ow}:{oh}:flags=lanczos:out_color_matrix=bt709:out_range=tv,format=yuv420p"
+    colour = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"]
     cmd = [ffmpeg, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(fps),
            "-i", "-", "-ss", f"{start:.3f}", "-t", f"{duration:.3f}", "-i", str(audio_path),
-           "-map", "0:v", "-map", "1:a", "-vf", vf, "-c:v", "libx264", "-preset", preset, "-crf", str(crf),
+           "-map", "0:v", "-map", "1:a", "-vf", vf, "-c:v", "libx264", "-preset", preset, "-crf", str(crf), *colour,
            "-c:a", "aac", "-b:a", "320k", "-movflags", "+faststart", "-shortest", str(part)]
     workers = min(max(1, workers or (os.cpu_count() or 2) - 1), 61)  # 61: the most Windows allows
     batches = [jobs[a : a + BATCH] for a in range(0, nfr, BATCH)]
