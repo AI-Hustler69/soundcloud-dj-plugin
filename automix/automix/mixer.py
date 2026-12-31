@@ -7,12 +7,14 @@ import numpy as np
 from scipy.signal import butter, correlate, sosfiltfilt
 
 from .analysis import TrackAnalysis, _fit_downbeats
+from .ffmpeg import AutomixError
 from .keys import compatibility
 from .master import DEFAULT_TARGET_LUFS, TRUE_PEAK_CEILING_DB, MasterReport, integrated_lufs, master, true_peak  # noqa: F401
 from .stretch import SR, load_stereo, time_stretch
 
 CROSSOVER_HZ = 180.0
 MAX_STRETCH = 0.08  # warn above +-8 %
+KEY_SURE = 0.5  # an estimated key below this confidence is marked as uncertain
 TRACK_LUFS = -14.0  # every track is levelled to this before blending (the master sets the final loudness)
 
 
@@ -37,6 +39,8 @@ class PlacedTrack:
     camelot_source: str
     camelot_estimated: str
     license: str
+    camelot_uncertain: bool = False  # estimated from the audio with low confidence
+    camelot_alternative: str = ""  # the runner-up, given when uncertain
 
 
 @dataclass
@@ -90,9 +94,8 @@ def _eq_power(x: np.ndarray, rising: bool) -> np.ndarray:
     return np.sin(x * np.pi / 2) if rising else np.cos(x * np.pi / 2)
 
 
-def _ramp(n: int, a: int, b: int, rising: bool) -> np.ndarray:
-    """Gain curve of length n: constant before a, equal-power ramp a..b, constant after."""
-    idx = np.arange(n)
+def _ramp(idx: np.ndarray, a: int, b: int, rising: bool) -> np.ndarray:
+    """Gain at the sample positions ``idx``: constant before a, equal-power ramp a..b, constant after."""
     x = (idx - a) / max(1, b - a)
     return _eq_power(x, rising)
 
@@ -113,6 +116,47 @@ def _beat_strength(audio: np.ndarray, period: float) -> float:
     offs = np.arange(0, period, 0.002)
     pos = np.clip(((beats[None, :] + offs[:, None]) * fps).astype(int), 0, len(fl) - 1)
     return float(fl[pos].mean(axis=1).max() / fl.mean())
+
+
+def _has_beat(t: TrackInput) -> bool:
+    """Whether the analysed tempo is backed by a clear beat anywhere (looks at three 8-bar parts)."""
+    audio = load_stereo(t.path)
+    period = 60.0 / t.analysis.bpm
+    n = min(len(audio), int(32 * period * SR))
+    return any(_beat_strength(audio[i : i + n], period) >= BEAT_STRENGTH_MIN
+               for i in (int(q * (len(audio) - n)) for q in (0.5, 0.25, 0.75)))
+
+
+def _mix_tempo(tracks: list[TrackInput], warnings: list[str]) -> float:
+    """Median tempo of the tracks; one without a clear beat has a guessed tempo and does not count."""
+    if len(tracks) > 1:
+        beat = [_has_beat(t) for t in tracks]
+        if any(beat):
+            warnings.extend(f"{t.title}: without a clear beat, its tempo ({t.analysis.bpm:g} BPM) is a guess, so it was "
+                            "not used to choose the tempo of the mix." for t, ok in zip(tracks, beat) if not ok)
+            tracks = [t for t, ok in zip(tracks, beat) if ok]
+    return float(np.median([t.analysis.bpm for t in tracks]))
+
+
+def _check_lengths(titles: list[str], nbars: list[int], trans: list[int], phrase_bars: int, slack: int = 0) -> None:
+    """Raise an AutomixError when a track is more than ``slack`` bars too short for the blends around it."""
+    advice = "Use shorter blends (a smaller --bars value) or leave this track out."
+    last = len(titles) - 1
+    for i, (title, n) in enumerate(zip(titles, nbars)):
+        n_in = trans[i - 1] if i > 0 else 0
+        n_out = trans[i] if i < last else 0
+        if i < last and n + slack - n_out < phrase_bars:
+            raise AutomixError(f"{title} ({max(0, n)} bars) is too short for a {n_out}-bar transition. {advice}")
+        if 0 < i < last and _mix_out_bar(n + slack, n_out, phrase_bars) < n_in:
+            # Its mix-out would start inside the incoming blend: three tracks would overlap.
+            raise AutomixError(f"{title} ({n} bars) is too short for a {n_in}-bar blend in and a {n_out}-bar blend out. {advice}")
+        if i == last and n + slack < n_in:
+            raise AutomixError(f"{title} ({max(0, n)} bars) is too short for the {n_in}-bar blend into it. {advice}")
+
+
+def _mix_out_bar(nbars: int, n_out: int, phrase_bars: int) -> int:
+    """Last phrase boundary that leaves room for a blend of ``n_out`` bars."""
+    return max(phrase_bars, ((nbars - n_out) // phrase_bars) * phrase_bars)
 
 
 def _measure_offset_ms(a: np.ndarray, b: np.ndarray) -> float:
@@ -147,6 +191,37 @@ def order_crate(tracks: list[TrackInput]) -> list[TrackInput]:
     return out
 
 
+def _transition(a: PlacedTrack, b: PlacedTrack, t_start: float, n_trans: int, period: float,
+                a_audio: np.ndarray, b_audio: np.ndarray) -> Transition:
+    """Describe the blend from ``a`` into ``b`` that starts at ``t_start``, with its measured beat alignment."""
+    bar = 4 * period
+    # Measure beat alignment over the whole overlap in 4-bar chunks; report the median,
+    # so one irregular passage (e.g. an off-grid intro effect) does not dominate.
+    ia0 = int(round((t_start - a.start) * SR))
+    ib0 = int(round((t_start - b.start) * SR))
+    if ib0 < 0:  # incoming downbeat at (or a hair before) sample 0: skip the first few samples of both
+        ia0, ib0 = ia0 - ib0, 0
+    chunk_bars = min(4, n_trans)  # short (clash) blends are measured too
+    chunk = int(chunk_bars * bar * SR)
+    chunks = []
+    beatless = 0
+    for c in range(n_trans // chunk_bars):
+        ia, ib = ia0 + c * chunk, ib0 + c * chunk
+        if ia + chunk <= len(a_audio) and ib + chunk <= len(b_audio):
+            sa, sb = a_audio[ia : ia + chunk], b_audio[ib : ib + chunk]
+            # Skip parts where either track has no clear beat (beatless intro, breakdown):
+            # there is nothing to clash, and the measurement would only be noise.
+            if _beat_strength(sa, period) < BEAT_STRENGTH_MIN or _beat_strength(sb, period) < BEAT_STRENGTH_MIN:
+                beatless += 1
+                continue
+            chunks.append(round(_measure_offset_ms(sa, sb), 2))
+    return Transition(
+        from_title=a.title, to_title=b.title, start=t_start,
+        bass_swap=t_start + n_trans // 2 * bar, end=t_start + n_trans * bar, bars=n_trans,
+        key_relation=compatibility(a.camelot, b.camelot),
+        measured_offset_ms=round(float(np.median(chunks)), 2) if chunks else None, chunk_offsets_ms=chunks,
+        beatless_chunks=beatless, chunk_bars=chunk_bars,
+    )
 
 
 def render_mix(tracks: list[TrackInput], bpm: float | None = None, transition_bars: int = 16, phrase_bars: int = 8,
@@ -165,10 +240,20 @@ def render_mix(tracks: list[TrackInput], bpm: float | None = None, transition_ba
         raise ValueError("transition_bars must be an even number >= 2")
     if clash_bars is not None and (clash_bars < 2 or clash_bars % 2):
         raise ValueError("clash_bars must be an even number >= 2")
-    target = bpm or float(np.median([t.analysis.bpm for t in tracks]))
+    # trans[i] = length in bars of the blend from track i into track i + 1.
+    def _key(t):
+        return t.camelot or t.analysis.camelot
+
+    trans = [clash_bars if clash_bars and compatibility(_key(a), _key(b)) == "clash" else transition_bars
+             for a, b in zip(tracks, tracks[1:])]
+    titles = [t.title for t in tracks]
+    # Find a track that is much too short before the slow part; the exact check follows on the stretched audio.
+    _check_lengths(titles, [t.analysis.bars for t in tracks], trans, phrase_bars, slack=1)
+
+    warnings: list[str] = [f"{t.title}: {w}" for t in tracks for w in t.analysis.warnings]
+    target = bpm or _mix_tempo(tracks, warnings)
     period = 60.0 / target
     bar = 4 * period
-    warnings: list[str] = []
 
     # 1) Stretch every track to the target tempo and re-measure its grid on the stretched audio.
     prepared = []
@@ -193,134 +278,90 @@ def render_mix(tracks: list[TrackInput], bpm: float | None = None, transition_ba
         nbars = int((len(audio) / SR - first) // (4 * per))
         prepared.append((t, ratio, audio, first, nbars))
 
-    # 2) Lay out the timeline. trans[i] = length in bars of the blend from track i into track i + 1.
-    def _key(t):
-        return t.camelot or t.analysis.camelot
+    _check_lengths(titles, [p[4] for p in prepared], trans, phrase_bars)
 
-    trans = [clash_bars if clash_bars and compatibility(_key(a), _key(b)) == "clash" else transition_bars
-             for a, b in zip(tracks, tracks[1:])]
-    placements = []  # (start_sample, audio, first_downbeat_s, mix_out_bar, nbars)
-    cursor_start = 0.0
-    for i, (t, ratio, audio, first, nbars) in enumerate(prepared):
-        if i == 0:
-            start = 0.0
-        else:
-            prev_t, _, _, prev_first, prev_nbars = prepared[i - 1]
-            p_start = placements[-1][0]
-            out_bar = placements[-1][3]
-            entry = p_start + prev_first + out_bar * bar  # mix time of prev track's mix-out downbeat
-            start = entry - first
-            if start < cursor_start:
-                warnings.append(f"{t.title}: its intro is longer than the previous track allows; shifted later.")
-        # Mix-out bar for this track: last phrase boundary leaving room for a full transition.
-        n_out = trans[i] if i < len(prepared) - 1 else 0
-        last_start = nbars - n_out
-        out_bar = max(phrase_bars, (last_start // phrase_bars) * phrase_bars) if i < len(prepared) - 1 else nbars
-        if i < len(prepared) - 1 and last_start < phrase_bars:
-            raise ValueError(f"{t.title} is too short for a {n_out}-bar transition")
-        n_in = trans[i - 1] if i > 0 else 0
-        if 0 < i < len(prepared) - 1 and out_bar < n_in:
-            # Its mix-out would start inside the incoming blend: three tracks would overlap.
-            raise ValueError(f"{t.title} is too short for a {n_in}-bar blend in and a {n_out}-bar blend out")
-        placements.append((start, audio, first, out_bar, nbars))
-        cursor_start = start
+    # 2) Lay out the timeline.
+    placements = []  # [t, ratio, start_s, audio, first_downbeat_s, mix_out_bar]
+    while prepared:
+        t, ratio, audio, first, nbars = prepared.pop(0)
+        i = len(placements)
+        start = 0.0
+        if i > 0:
+            _, _, p_start, _, p_first, p_out = placements[-1]
+            start = p_start + p_first + p_out * bar - first  # first downbeat on the previous track's mix-out bar
+            if start < 0:
+                # The part before the first downbeat is silent in the mix anyway: cut what does not fit.
+                cut = min(len(audio), int(np.ceil(-start * SR)))
+                audio = audio[cut:]
+                first -= cut / SR
+                start += cut / SR
+        out_bar = _mix_out_bar(nbars, trans[i], phrase_bars) if i < len(trans) else nbars
+        placements.append([t, ratio, start, audio, first, out_bar])
 
     # 3) Render with band-split, bass-swap transitions.
-    ends = []
-    for i, (start, audio, first, out_bar, nbars) in enumerate(placements):
-        if i < len(placements) - 1:
-            ends.append(start + first + (out_bar + trans[i]) * bar)
-        else:
-            ends.append(start + len(audio) / SR)
+    ends = [start + first + (out_bar + trans[i]) * bar if i < len(trans) else start + len(audio) / SR
+            for i, (_, _, start, audio, first, out_bar) in enumerate(placements)]
     total = int(np.ceil(max(ends) * SR)) + SR
-    mix = np.zeros((total, 2), dtype=np.float64)
+    mix = np.zeros((total, 2), dtype=np.float32)
 
     transitions: list[Transition] = []
     placed: list[PlacedTrack] = []
-    for i, (start, audio, first, out_bar, nbars) in enumerate(placements):
-        t, ratio = prepared[i][0], prepared[i][1]
+    for i, (t, ratio, start, audio, first, out_bar) in enumerate(placements):
         s0 = int(round(start * SR))
         length = int(round(ends[i] * SR)) - s0
-        seg = np.zeros((length, 2))
-        avail = min(length, len(audio))
-        seg[:avail] = audio[:avail]
-        low, high = _split(seg)
-        g_low = np.ones(length)
-        g_high = np.ones(length)
-        # Incoming: highs rise over the first half, bass enters at the swap (1-bar ramp).
-        if i > 0:
-            half = trans[i - 1] // 2
-            a = int(round(first * SR))
-            g_high *= _ramp(length, a, a + int(half * bar * SR), rising=True)
-            g_low *= _ramp(length, a + int(half * bar * SR), a + int((half + 1) * bar * SR), rising=True)
-        # Outgoing: bass leaves at the swap, highs fall over the second half.
-        if i < len(placements) - 1:
-            half = trans[i] // 2
-            m = int(round((first + out_bar * bar) * SR))
-            g_low *= _ramp(length, m + int(half * bar * SR), m + int((half + 1) * bar * SR), rising=False)
-            g_high *= _ramp(length, m + int(half * bar * SR), m + int(trans[i] * bar * SR), rising=False)
-        track_out = low * g_low[:, None] + high * g_high[:, None]
-        e = min(total, s0 + length)
-        if s0 < 0:
-            raise ValueError("negative placement")
-        mix[s0:e] += track_out[: e - s0]
+        # In parts of 30 s, filtered with a second of context on both sides (the filters settle within
+        # milliseconds): the float64 bands of a whole track would take a gigabyte.
+        for c0 in range(0, length, 30 * SR):
+            c1 = min(length, c0 + 30 * SR)
+            a0, a1 = max(0, c0 - SR), min(length, c1 + SR)
+            seg = np.zeros((a1 - a0, 2))
+            part = audio[a0:a1]
+            seg[: len(part)] = part
+            low, high = (band[c0 - a0 : c1 - a0] for band in _split(seg))
+            idx = np.arange(c0, c1)
+            g_low = np.ones(c1 - c0)
+            g_high = np.ones(c1 - c0)
+            # Incoming: highs rise over the first half, bass enters at the swap (1-bar ramp).
+            if i > 0:
+                half = trans[i - 1] // 2
+                a = int(round(first * SR))
+                g_high *= _ramp(idx, a, a + int(half * bar * SR), rising=True)
+                g_low *= _ramp(idx, a + int(half * bar * SR), a + int((half + 1) * bar * SR), rising=True)
+            # Outgoing: bass leaves at the swap, highs fall over the second half.
+            if i < len(trans):
+                half = trans[i] // 2
+                m = int(round((first + out_bar * bar) * SR))
+                g_low *= _ramp(idx, m + int(half * bar * SR), m + int((half + 1) * bar * SR), rising=False)
+                g_high *= _ramp(idx, m + int(half * bar * SR), m + int(trans[i] * bar * SR), rising=False)
+            mix[s0 + c0 : s0 + c1] += low * g_low[:, None] + high * g_high[:, None]
 
-        cam = t.camelot or t.analysis.camelot
+        uncertain = not t.camelot and t.analysis.key_confidence < KEY_SURE
         placed.append(PlacedTrack(
             title=t.title, start=start, first_downbeat=start + first, end=ends[i], bpm_original=t.analysis.bpm,
-            stretch_pct=round(100 * (ratio - 1), 2), camelot=cam,
+            stretch_pct=round(100 * (ratio - 1), 2), camelot=_key(t),
             camelot_source="metadata" if t.camelot else f"estimated ({t.analysis.key_confidence:.0%} confidence)",
             camelot_estimated=t.analysis.camelot, license=t.license,
+            camelot_uncertain=uncertain, camelot_alternative=t.analysis.key_alternative if uncertain else "",
         ))
-
-    for i in range(len(placements) - 1):
-        n_trans = trans[i]
-        a_start, a_audio, a_first, a_out, _ = placements[i]
-        b_start, b_audio, b_first, _, _ = placements[i + 1]
-        t_start = a_start + a_first + a_out * bar
-        # Measure beat alignment over the whole overlap in 4-bar chunks; report the median,
-        # so one irregular passage (e.g. an off-grid intro effect) does not dominate.
-        ia0 = int(round((t_start - a_start) * SR))
-        ib0 = int(round((t_start - b_start) * SR))
-        if ib0 < 0:  # incoming downbeat at (or a hair before) sample 0: skip the first few samples of both
-            ia0, ib0 = ia0 - ib0, 0
-        chunk_bars = min(4, n_trans)  # short (clash) blends are measured too
-        chunk = int(chunk_bars * bar * SR)
-        chunks = []
-        beatless = 0
-        for c in range(n_trans // chunk_bars):
-            ia, ib = ia0 + c * chunk, ib0 + c * chunk
-            if ia + chunk <= len(a_audio) and ib + chunk <= len(b_audio):
-                sa, sb = a_audio[ia : ia + chunk], b_audio[ib : ib + chunk]
-                # Skip parts where either track has no clear beat (beatless intro, breakdown):
-                # there is nothing to clash, and the measurement would only be noise.
-                if _beat_strength(sa, period) < BEAT_STRENGTH_MIN or _beat_strength(sb, period) < BEAT_STRENGTH_MIN:
-                    beatless += 1
-                    continue
-                chunks.append(round(_measure_offset_ms(sa, sb), 2))
-        offset = round(float(np.median(chunks)), 2) if chunks else None
-        ka = placed[i].camelot
-        kb = placed[i + 1].camelot
-        transitions.append(Transition(
-            from_title=placed[i].title, to_title=placed[i + 1].title, start=t_start,
-            bass_swap=t_start + n_trans // 2 * bar, end=t_start + n_trans * bar, bars=n_trans,
-            key_relation=compatibility(ka, kb), measured_offset_ms=offset, chunk_offsets_ms=chunks,
-            beatless_chunks=beatless, chunk_bars=chunk_bars,
-        ))
+        if i > 0:
+            _, _, a_start, a_audio, a_first, a_out = placements[i - 1]
+            transitions.append(_transition(placed[i - 1], placed[i], a_start + a_first + a_out * bar, trans[i - 1], period,
+                                           a_audio, audio))
+            placements[i - 1][3] = a_audio = None  # not needed any more: free it
 
     # 4) Samples (loops / one-shots) on top of the blended tracks, before mastering.
     placed_samples = []
     if samples:
         from .samples import render_samples
 
-        mix, placed_samples = render_samples(mix, samples, target, placed, transitions)
+        mix, placed_samples = render_samples(mix, samples, target, placed, transitions, warnings)
         for ps in placed_samples:
             warnings.extend(f"sample {ps.title}: {n}" for n in ps.notes if "unnatural" in n or "cut" in n)
 
     # 5) Master: loudness target with a true-peak limiter (see master.py).
-    mix, report = master(mix, target_lufs=target_lufs)
+    mix, report = master(mix, target_lufs=target_lufs, in_place=True)
     if target_lufs is not None and report.lufs < target_lufs - 0.5:
         warnings.append(f"master: reached {report.lufs:.1f} LUFS, not {target_lufs:g}: louder would need more than "
                         f"{report.max_reduction_db:.0f} dB of limiting, which crushes the drums.")
-    return MixResult(audio=mix.astype(np.float32), bpm=round(target, 2), tracks=placed, transitions=transitions,
+    return MixResult(audio=mix, bpm=round(target, 2), tracks=placed, transitions=transitions,
                      warnings=warnings, samples=placed_samples, master=report)
