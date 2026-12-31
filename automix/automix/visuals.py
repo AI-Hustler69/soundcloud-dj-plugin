@@ -375,6 +375,8 @@ RMAX = 1.3
 BAND = 20  # rows drawn at a time, a multiple of 4: small enough for the CPU cache (measured best of 4..40)
 TONE_STEPS, TONE_MAX = 1 << 14, 3.0  # above TONE_MAX the tone curve is at 254 of 255 or more
 _TONE = ((1.0 - np.exp(-1.9 * (np.arange(TONE_STEPS) + 0.5) * (TONE_MAX / TONE_STEPS))) * 255).astype(np.uint8)
+# scaling the bloom up 4x: share of a pixel's own block and of the nearest neighbour block, per pixel in the block
+_UPSCALE = [(np.float32(1 - f), np.float32(f)) for f in (0.375, 0.125, 0.125, 0.375)]
 
 
 class Renderer:
@@ -413,6 +415,12 @@ class Renderer:
         self.bloom = w % 4 == 0 and h % 4 == 0
         g = np.arange(w * h).reshape(h, w)[1::4, 1::4].ravel()
         self.g_ridx, self.g_cosb, self.g_sinb, self.g_rip = (a[g] for a in (self.ridx, self.cosb, self.sinb, self.rip))
+        # scales the rows of the bloom up 4x inside a band, by linear interpolation
+        self.rows_up = np.zeros((BAND, BAND // 4 + 2), np.float32)
+        for y in range(BAND):
+            own, other = _UPSCALE[y % 4]
+            self.rows_up[y, y // 4 + 1] = own
+            self.rows_up[y, y // 4 + (0 if y % 4 < 2 else 2)] = other
         n = BAND * w
         self.buf = [np.empty(n, np.float32) for _ in range(3)]
         self.ibuf = [np.empty(n, np.intp) for _ in range(2)]
@@ -502,7 +510,9 @@ class Renderer:
                 ch += tmp
                 ch[p_at[lo:hi] - a0] += p_w[lo:hi] * p_c[j]
                 if glow is not None:
-                    ch.reshape(-1, 4, w)[...] += glow[j, y0 // 4 : y1 // 4, None]
+                    n = y1 - y0
+                    ch += np.dot(self.rows_up[:n, : n // 4 + 2], glow[j, y0 // 4 : y1 // 4 + 2],
+                                 out=tmp.reshape(n, w)).ravel()
                 for (by0, by1, bx0, bx1), linear in boxes:  # text is blended in float, see below
                     r0, r1 = max(by0, y0), min(by1, y1)
                     if r1 > r0:
@@ -536,20 +546,28 @@ class Renderer:
         return at, np.bincount(inv, weights=weights, minlength=len(at)).astype(np.float32)
 
     def _glow(self, prof, tun_r, ripple, qc, qs, tun_c, p_at, p_w, p_c) -> np.ndarray:
-        """Bloom for the neon look: a blurred quarter-size copy of the bright parts, (3, h / 4, w)."""
-        from scipy.ndimage import uniform_filter
+        """Bloom for the neon look: a blurred quarter-size copy of the bright parts, scaled back up to the full
+        width. (3, h / 4 + 2, w): one extra row above and below, for the scaling between rows."""
+        from scipy.ndimage import gaussian_filter
 
         w, hs, ws = self.w, self.h // 4, self.w // 4
         idx = self.g_ridx
         tun = np.take(tun_r, idx) * (0.55 + self.g_cosb * qc + self.g_sinb * qs)
         if ripple is not None:
             idx = np.clip(idx + (ripple * self.g_rip).astype(np.intp), 0, RSTEPS - 1)
-        small = np.take(prof, idx, axis=1) + tun * tun_c[:, None]
-        row, column = p_at // w, p_at % w
-        on = (row % 4 == 1) & (column % 4 == 1)
-        small[:, row[on] // 4 * ws + column[on] // 4] += p_w[on] * p_c[:, None]
-        small = (np.maximum(small - 0.25, 0) * np.float32(0.9)).reshape(3, hs, ws)
-        return np.repeat(uniform_filter(small, size=(1, 7, 7), mode="constant"), 4, axis=2)
+        picture = np.take(prof, idx, axis=1) + tun * tun_c[:, None] - np.float32(0.25)
+        small = np.maximum(picture, 0)
+        # particles are smaller than a 4x4 block, so add what each of their pixels contributes to its block
+        block = p_at // w // 4 * ws + p_at % w // 4
+        for j in range(3):
+            light = np.maximum(picture[j, block] + p_w * p_c[j], 0) - small[j, block]
+            small[j] += np.bincount(block, weights=light, minlength=hs * ws).astype(np.float32) / 16
+        small = gaussian_filter(small.reshape(3, hs, ws) * np.float32(0.9), sigma=(0, 2, 2), mode="nearest", truncate=3)
+        small = np.pad(small, ((0, 0), (1, 1), (1, 1)), mode="edge")
+        glow = np.empty((3, hs + 2, w), np.float32)
+        for i, (own, other) in enumerate(_UPSCALE):
+            glow[:, :, i::4] = own * small[:, :, 1:-1] + other * (small[:, :, :-2] if i < 2 else small[:, :, 2:])
+        return glow
 
     def _texts(self, title: tuple[str, float] | None, c: np.ndarray) -> list[tuple]:
         """What to write on this frame: (sprite, x, y, alpha, colour)."""

@@ -173,7 +173,7 @@ def test_frame_reacts_to_the_kick_and_is_deterministic():
 
 def _plain_frame(r, t, phase, travel, k, sn, hh, bass, en, hue_a, hue_b, mix, wave_ages, title, progress):
     """The look written down plainly, whole picture at a time in float: what Renderer.frame must match."""
-    from scipy.ndimage import uniform_filter
+    from scipy.ndimage import gaussian_filter, map_coordinates
 
     w, h, s, rr = r.w, r.h, min(r.w, r.h), r.rr
     c = _hsv(hue_a, 0.85, 1.0) * (1 - mix) + _hsv(hue_b, 0.85, 1.0) * mix
@@ -192,6 +192,7 @@ def _plain_frame(r, t, phase, travel, k, sn, hh, bass, en, hue_a, hue_b, mix, wa
     rings = (0.5 + 0.5 * np.cos(9 * r.logr - phase)) ** 2 * r.vign * (0.22 + 0.9 * en + 0.45 * bass)
     arms = 0.55 + 0.45 * (r.cosb * math.cos(0.35 * phase) + r.sinb * math.sin(0.35 * phase))
     img = (img + np.outer(rings[r.ridx] * arms, 0.85 * c)).reshape(h, w, 3)
+    big = img.copy()
     # particles, each a small cross
     rho = (r.p_rho0 + r.p_spd * travel) % 1.08 + 0.02
     bright = (0.15 + 1.6 * hh) * (0.6 + 0.4 * np.sin(r.p_tw + 9 * t)) * np.clip(rho * 3, 0, 1)
@@ -200,8 +201,17 @@ def _plain_frame(r, t, phase, travel, k, sn, hh, bass, en, hue_a, hue_b, mix, wa
             for dx, dy, weight in ((0, 0, 1), (1, 0, 0.5), (-1, 0, 0.5), (0, 1, 0.5), (0, -1, 0.5)):
                 img[y + dy, x + dx] += b * weight * (0.55 + 0.45 * c2)
     # bloom
-    small = uniform_filter(np.maximum(img[1::4, 1::4] - 0.25, 0) * 0.9, size=(7, 7, 1), mode="constant")
-    img = 1 - np.exp(-1.9 * (img + small.repeat(4, axis=0).repeat(4, axis=1)))
+    def bright(x):
+        return np.maximum(x - 0.25, 0) * 0.9
+
+    small = bright(big[1::4, 1::4])
+    block = small.repeat(4, axis=0).repeat(4, axis=1)
+    sparks = bright(big[1::4, 1::4].repeat(4, axis=0).repeat(4, axis=1) + (img - big)) - block
+    small = small + sparks.reshape(h // 4, 4, w // 4, 4, 3).mean(axis=(1, 3))
+    small = gaussian_filter(small, (2, 2, 0), mode="nearest", truncate=3)
+    at = np.meshgrid((np.arange(h) - 1.5) / 4, (np.arange(w) - 1.5) / 4, indexing="ij")
+    glow = np.stack([map_coordinates(small[:, :, j], at, order=1, mode="nearest") for j in range(3)], axis=2)
+    img = 1 - np.exp(-1.9 * (img + glow))
     for spr, x, y, alpha, colour in r._texts(title, c):
         r._blit(img, spr, x, y, alpha, colour)
     img[h - max(2, h // 180) :, : int(w * progress)] = 0.35 + 0.65 * c
@@ -218,6 +228,20 @@ def test_the_fast_renderer_matches_the_plain_look(w, h):
                     title=[None, ("Some title", u(0, 10))][i % 2], progress=u())
         diff = np.abs(r.frame(**args).astype(int) - _plain_frame(r, **args))
         assert diff.max() <= 1, f"frame {i}: off by {diff.max()} of 255"
+
+
+def test_a_bright_particle_has_a_round_halo_without_steps():
+    r = Renderer(160, 96)
+    r.p_rho0, r.p_spd = np.array([0.5], np.float32), np.zeros(1, np.float32)
+    r.p_cos, r.p_sin, r.p_tw = (np.array([v], np.float32) for v in (1.0, 0.0, math.pi / 2))
+    prof, tun_r = np.zeros((3, RSTEPS), np.float32), np.zeros(RSTEPS, np.float32)
+    at, weight = r._particles(0.0, 0.0, 1.0)
+    glow = r._glow(prof, tun_r, None, 0, 0, np.zeros(3), at, weight * 4, np.ones(3, np.float32))[0]
+    peak = glow.max()
+    assert peak > 0
+    assert np.abs(np.diff(glow, axis=1)).max() < 0.12 * peak  # a box blur jumps by the full height at its edge
+    y, x = np.unravel_index(glow.argmax(), glow.shape)
+    assert glow[y, x + 12] > 1.5 * glow[y + 3, x + 12] > 0  # weaker in the corner than on the side: round
 
 
 @pytest.mark.parametrize("workers", [1, 2])
