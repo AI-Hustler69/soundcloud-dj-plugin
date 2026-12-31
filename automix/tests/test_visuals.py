@@ -4,16 +4,26 @@ from __future__ import annotations
 import json
 import math
 import subprocess
+from pathlib import Path
 
 import numpy as np
 import pytest
 import soundfile as sf
 
-from automix.ffmpeg import AutomixError
+from automix.ffmpeg import AutomixError, ffmpeg_exe
 from automix.visuals import (ANALYSIS_SR, RMAX, RSTEPS, Features, Plan, Renderer, TrackSpan, _bounded_map, _drawable,
                              _has_glyph, _hsv, _text_sprite, analyse, load_plan, pick_reel_window, render_visuals)
 
 FPS = 30
+
+
+def _tool(name):
+    """ffmpeg or ffprobe from where automix finds it: Homebrew's ffmpeg-full is not on PATH."""
+    exe = Path(ffmpeg_exe())
+    beside = exe.with_name(name + exe.suffix)
+    return str(beside) if beside.is_file() else name
+
+
 SR = ANALYSIS_SR
 
 
@@ -246,14 +256,14 @@ def test_a_bright_particle_has_a_round_halo_without_steps():
 
 @pytest.mark.parametrize("workers", [1, 2])
 def test_render_reel_end_to_end(tmp_path, workers):
-    y, *_ = _drums(seconds=4.0)
+    y, *_ = _drums(seconds=2.5)
     wav = tmp_path / "mix.wav"
     sf.write(wav, np.stack([y, y], 1), SR)
     out = tmp_path / "reel.mp4"
     res = render_visuals(str(wav), str(out), fmt="reel", header="TEST", stills=2, workers=workers,
-                         start=0.5, duration=3.0)
-    assert res.frames == 90 and res.size == (1080, 1920) and len(res.stills) == 2
-    probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,width,height,color_space,color_range",
+                         start=0.5, duration=1.5)
+    assert res.frames == 45 and res.size == (1080, 1920) and len(res.stills) == 2
+    probe = subprocess.run([_tool("ffprobe"), "-v", "error", "-show_entries", "stream=codec_type,width,height,color_space,color_range",
                             "-show_entries", "format=duration", "-of", "json", str(out)],
                            capture_output=True, text=True, check=True)
     info = json.loads(probe.stdout)
@@ -261,7 +271,7 @@ def test_render_reel_end_to_end(tmp_path, workers):
     assert (v["width"], v["height"]) == (1080, 1920)
     assert (v["color_space"], v["color_range"]) == ("bt709", "tv")
     assert any(s["codec_type"] == "audio" for s in info["streams"])
-    assert float(info["format"]["duration"]) == pytest.approx(3.0, abs=0.15)
+    assert float(info["format"]["duration"]) == pytest.approx(1.5, abs=0.15)
 
 
 def _wav(tmp_path, seconds=2.0):
@@ -287,7 +297,7 @@ def test_the_video_has_the_colours_that_were_drawn(tmp_path, monkeypatch):
     out = tmp_path / "x.mp4"
     render_visuals(_wav(tmp_path), str(out), fmt="square", workers=1, duration=0.2)
     # decode the way a player does: BT.709, as the file says
-    rgb = subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), "-frames:v", "1", "-vf",
+    rgb = subprocess.run([_tool("ffmpeg"), "-v", "error", "-i", str(out), "-frames:v", "1", "-vf",
                           "scale=in_color_matrix=bt709:in_range=tv,format=rgb24", "-f", "rawvideo", "-"],
                          capture_output=True, check=True).stdout
     pixel = np.frombuffer(rgb, np.uint8).reshape(1080, 1080, 3)[540, 540].astype(int)
