@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
+from .export import m3u8, rekordbox_xml
 from .ffmpeg import AutomixError, ffmpeg_exe, run_ffmpeg
 from .mixer import MixResult
 from .stretch import SR, expand_home, ffmpeg_path
@@ -115,7 +116,8 @@ def output_paths(out_base: str | Path, mp3: bool = True) -> dict[str, Path]:
     name = base.stem if base.suffix.lower() in (".wav", ".mp3") else base.name
     if not name:
         raise AutomixError(f"-o needs a file name for the mix, for example: {base / 'mix'}")
-    suffixes = {"wav": ".wav", "mp3": ".mp3", "tracklist": ".tracklist.txt", "cue": ".cue", "json": ".json"}
+    suffixes = {"wav": ".wav", "mp3": ".mp3", "tracklist": ".tracklist.txt", "cue": ".cue", "json": ".json",
+                "rekordbox": ".rekordbox.xml", "playlist": ".m3u8"}
     return {k: base.parent / (name + s) for k, s in suffixes.items() if mp3 or k != "mp3"}
 
 
@@ -128,6 +130,8 @@ def write_outputs(result: MixResult, out_base: str | Path, mp3: bool = True) -> 
         mp3_tp = _encode_mp3(wav, paths["mp3"])
     paths["tracklist"].write_text(tracklist(result), encoding="utf-8")
     paths["cue"].write_text(cue_sheet(result, paths.get("mp3", wav).name), encoding="utf-8")
+    paths["rekordbox"].write_bytes(rekordbox_xml(result, paths["wav"].stem))
+    paths["playlist"].write_bytes(m3u8(result))
     paths["json"].write_text(json.dumps({
         "bpm": result.bpm, "duration": round(result.duration, 2),
         "master": None if result.master is None else {

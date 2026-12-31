@@ -10,7 +10,7 @@ automix **never downloads anything** and never touches streams. It works only on
 2. **Beat-matches**: time-stretches every track to one tempo (the median of the crate, or `--bpm`) with [Rubber Band](https://breakfastquay.com/rubberband/) through ffmpeg, preserving pitch, then re-measures the grid on the stretched audio.
 3. **Plans** transitions on phrase boundaries (every 8 bars): the incoming track's first downbeat lands on the outgoing track's mix-out downbeat, with 16 bars of overlap by default.
 4. **Blends** like a DJ with a bass swap: the incoming highs rise over the first half, the bass lines swap at the midpoint (never two bass lines at once), and the outgoing highs fade over the second half.
-5. **Exports** `mix.mp3` / `mix.wav`, a tracklist with timestamps, a `.cue` sheet and a JSON report. The report includes the measured beat alignment of every transition (median over 4-bar parts), BPM and stretch per track, key relations and licenses.
+5. **Exports** `mix.mp3` / `mix.wav`, a tracklist with timestamps, a `.cue` sheet, the set for [Rekordbox and other DJ software](#open-the-set-in-rekordbox-or-other-dj-software) and a JSON report. The report includes the measured beat alignment of every transition (median over 4-bar parts), BPM and stretch per track, key relations and licenses.
 
 ## Install
 
@@ -58,6 +58,23 @@ Or use a crate file. Only `path` is required; the rest can be copied from the pl
 ```bash
 python3 dj.py mix --crate crate.json -o out/mymix --bars 16
 ```
+
+### Open the set in Rekordbox or other DJ software
+
+Every mix also writes two files that point to your **original** tracks, so you can play the same set yourself:
+
+- `mymix.rekordbox.xml` for Rekordbox: a playlist in play order, with tempo, beat grid, key and memory cues for each track (`Mix in`, `Bass in`, `Mix out`, `Bass out`, `End`). A key that is marked as uncertain is left out.
+- `mymix.m3u8`: the playlist alone, without cues, for programs that read this common format.
+
+To import the XML in Rekordbox (menu names can differ between versions):
+
+1. In *Preferences → Advanced → Database*, choose the file under *rekordbox xml*.
+2. In *Preferences → View → Layout*, tick *rekordbox xml*, so that it shows in the tree on the left.
+3. Open it in the tree and drag the playlist to *Playlists*.
+
+**Back up your Rekordbox library first.** For tracks that are already in it, the import can replace your own beat grids, cues and key. In that case import only the `.m3u8` (*File → Import → Import Playlist*).
+
+Check the beat grid of each track before you play. The files were checked against XML files that Rekordbox wrote and with an independent reader, but **not yet in Rekordbox itself**. MP3 files with a complete LAME tag get a 26 ms correction that the Mixxx project measured. Both files contain the full paths of your music, so they stop working when you move it, and you may not want to share them.
 
 Options:
 - `--bpm 174` fixes the target tempo.

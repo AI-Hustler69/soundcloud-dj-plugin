@@ -56,7 +56,7 @@ The plugin has four parts:
 
 | Part | What it does |
 |---|---|
-| `dj-automix` skill (prototype) | Beat-matches local files into one mix: one tempo, phrase-aligned transitions with a bass swap, optional samples on the grid, a loudness-targeted master, a tracklist and a cue sheet. |
+| `dj-automix` skill (prototype) | Beat-matches local files into one mix: one tempo, phrase-aligned transitions with a bass swap, optional samples on the grid, a loudness-targeted master, a tracklist and a cue sheet. Also exports the set to Rekordbox (beat grids and cue points) and as an M3U8 playlist. |
 | `dj-visuals` skill | Renders an audio-reactive video of a mix: 16:9, a 9:16 reel or a square. Kick, snare and hats each move something, and each title appears once its blend is over. No AI-generated images. |
 | `dj-crate` skill | Finds candidates, checks download flags and licenses, orders the set by BPM and Camelot key and suggests transitions. |
 | `soundcloud` MCP server | Four read-only tools on the official SoundCloud API, for Claude Code and [other MCP clients](#other-mcp-clients). |

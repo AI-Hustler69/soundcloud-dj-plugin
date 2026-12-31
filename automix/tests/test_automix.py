@@ -184,7 +184,7 @@ def test_auto_order_by_bpm_and_key(crate):
 
 def test_outputs_and_license_note(mix, tmp_path):
     files = write_outputs(mix, tmp_path / "mix", mp3=True)
-    for key in ("wav", "mp3", "tracklist", "cue", "json"):
+    for key in ("wav", "mp3", "tracklist", "cue", "json", "rekordbox", "playlist"):
         assert Path(files[key]).exists()
     text = tracklist(mix)
     assert "license: cc-by" in text
@@ -193,6 +193,23 @@ def test_outputs_and_license_note(mix, tmp_path):
     assert data["bpm"] == pytest.approx(174.0)
     cue = cue_sheet(mix, "mix.mp3")
     assert cue.count("TRACK ") == 3 and 'FILE "mix.mp3" MP3' in cue
+
+
+def test_exported_grids_and_cues_match_the_original_files(mix, crate):
+    """The specs of the synthetic tracks give the true grid; every cue must be a downbeat of it."""
+    import xml.etree.ElementTree as ET
+
+    from automix.export import rekordbox_xml
+
+    tracks = ET.fromstring(rekordbox_xml(mix, "Set")).find("COLLECTION")
+    for track, (bpm, lead_in) in zip(tracks, [(172.0, 0.20), (174.0, 0.55), (175.5, 0.00)]):
+        grid = track.find("TEMPO")
+        beats = (lead_in - float(grid.get("Inizio"))) / (60 / bpm)
+        assert beats == pytest.approx(round(beats), abs=0.015)  # 5 ms
+        assert (int(grid.get("Battito")) - 1 + round(beats)) % 4 == 0
+        for cue in track.iter("POSITION_MARK"):
+            bars = (float(cue.get("Start")) - lead_in) / (240 / bpm)
+            assert bars == pytest.approx(round(bars), abs=0.008), cue.get("Name")  # 11 ms, at the end of the file
 
 
 def test_timestamp_format():
